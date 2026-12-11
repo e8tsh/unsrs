@@ -1,0 +1,8 @@
+node_modules/
+.cloudflare/
+.wrangler/
+.dev.vars*
+coverage/
+dist/
+.env
+*.log

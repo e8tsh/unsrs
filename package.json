@@ -1,0 +1,39 @@
+{
+  "name": "unsrs",
+  "version": "0.1.0",
+  "description": "Use your own domain from any mailbox with one stateless Cloudflare Worker.",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "cloudflare-workers",
+    "email",
+    "email-routing",
+    "dkim",
+    "privacy"
+  ],
+  "packageManager": "pnpm@10.29.3",
+  "engines": {
+    "node": ">=22.18",
+    "pnpm": ">=10"
+  },
+  "scripts": {
+    "dev": "cf dev",
+    "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**' test/",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "@types/node": "^22.18.0",
+    "cf": "^1.0.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "postal-mime": "^4.2.1"
+  }
+}
