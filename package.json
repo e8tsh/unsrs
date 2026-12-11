@@ -12,6 +12,16 @@
     "privacy"
   ],
   "packageManager": "pnpm@10.29.3",
+  "cloudflare": {
+    "bindings": {
+      "ADDRESS": {
+        "description": "Your public email address on this Cloudflare domain (e.g. me@yourdomain.com)."
+      },
+      "INBOX": {
+        "description": "Your private mailbox verified in Cloudflare Email Routing (e.g. you@gmail.com)."
+      }
+    }
+  },
   "engines": {
     "node": ">=22.18",
     "pnpm": ">=10"

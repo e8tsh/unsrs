@@ -31,7 +31,7 @@ See [SECURITY.md](SECURITY.md) for the DKIM verification, replay protection, and
 
 ### 2. Deploy the Worker
 
-**One-click:** Click **Deploy to Cloudflare** above, add `ADDRESS` (e.g. `me@yourdomain.com`) and `INBOX` (e.g. `you@gmail.com`) under **Build variables**, and deploy.
+**One-click:** Click **Deploy to Cloudflare** above, enter `ADDRESS` (e.g. `me@yourdomain.com`) and `INBOX` (e.g. `you@gmail.com`) when prompted, and deploy.
 
 **Or from the CLI** (requires Node ≥ 22.18, pnpm ≥ 10, and `pnpm exec cf login`):
 
@@ -63,7 +63,7 @@ Receiving mail to your own `INBOX` is free. Sending outbound mail to other peopl
 <details>
 <summary><strong>All configuration options</strong></summary>
 
-Set these in `.env` (for CLI deploys) or **Build variables** (for one-click / Workers Builds deploys). See [.env.example](.env.example).
+Set these in `.env` (for CLI deploys) or in **Workers → Settings → Variables and Secrets** (for one-click deploys). See [.env.example](.env.example).
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
