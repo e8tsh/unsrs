@@ -49,6 +49,7 @@ const dnsRecords: Record<string, string[]> = {
   "weak._domainkey.mail.test": [`v=DKIM1; k=rsa; p=${weakRsaPub}`],
   "revoked._domainkey.mail.test": ["v=DKIM1; k=rsa; p="],
   "strict._domainkey.mail.test": [`v=DKIM1; k=rsa; t=s; p=${rsaPub}`],
+  "testing._domainkey.mail.test": [`v=DKIM1; k=rsa; t=y; p=${rsaPub}`],
   "sha1only._domainkey.mail.test": [`v=DKIM1; k=rsa; h=sha1; p=${rsaPub}`],
   "nonemail._domainkey.mail.test": [`v=DKIM1; k=rsa; s=web; p=${rsaPub}`],
   "badpub._domainkey.mail.test": ["v=DKIM1; k=rsa; p=AAAA"],

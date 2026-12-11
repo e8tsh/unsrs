@@ -91,7 +91,7 @@ async function route(
 async function receive(message: IncomingEmail, config: Config, runtime: EmailRuntime): Promise<Outcome> {
   const inbound = prepareInbound(await readRaw(message), message.from, config);
   if ("drop" in inbound) return { result: "dropped", detail: inbound.drop };
-  await deliverRaw(runtime, config.address, config.inbox, inbound.message);
+  await deliverRaw(runtime, inbound.from, config.inbox, inbound.message);
   return { result: "sent", detail: "to inbox" };
 }
 
@@ -126,7 +126,7 @@ async function send(
     try {
       await sendApi(config, { to: plan.to, cc: plan.cc, message: outbound.message, idempotencyKey });
     } catch (error) {
-      if (!(error instanceof TransientError) && recipients.length > 1) {
+      if (outbound.first && !(error instanceof TransientError) && recipients.length > 1) {
         const notice = buildGroupFailureWarning(config, recipients, errorMessage(error));
         ctx.waitUntil(
           deliverRaw(runtime, config.address, config.inbox, notice).catch((e) =>

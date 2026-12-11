@@ -152,23 +152,18 @@ export function domainOf(address: string): string {
   return at === -1 ? "" : address.slice(at + 1).toLowerCase();
 }
 
-/**
- * Formats a display-name phrase safe for an RFC 5322 header. When `suffix` is
- * given (e.g. `"via example.com"`), `name` is truncated first so the suffix is
- * never cut off.
- */
-export function phrase(name: string, suffix = ""): string {
-  const cleanPart = (s: string) =>
-    s
+/** Formats a display-name phrase safe for an RFC 5322 header. */
+export function phrase(name: string): string {
+  const clean = [
+    ...name
       // biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally stripping ASCII control bytes
       .replace(/[\x00-\x1f\x7f<>"\\]/g, "")
       .replace(/\s+/g, " ")
-      .trim();
-  const cleanSuffix = suffix ? cleanPart(suffix) : "";
-  const sep = cleanSuffix ? " " : "";
-  const maxNameLen = Math.max(0, MAX_DISPLAY_NAME_LENGTH - [...cleanSuffix].length - sep.length);
-  const cleanName = [...cleanPart(name)].slice(0, maxNameLen).join("").trim();
-  const clean = cleanName && cleanSuffix ? `${cleanName} ${cleanSuffix}` : cleanName || cleanSuffix;
+      .trim(),
+  ]
+    .slice(0, MAX_DISPLAY_NAME_LENGTH)
+    .join("")
+    .trim();
   if (!clean) return "";
   if (/[^\x20-\x7e]/.test(clean)) return encodeWord(clean);
   return SAFE_ATOM_PHRASE.test(clean) ? clean : `"${clean}"`;
@@ -187,9 +182,13 @@ export function formatList(mailboxes: Mailbox[]): string {
 export interface Relay {
   /** The domain owned by the deployment, e.g. "yourdomain.tld". */
   domain: string;
+  /** Subdomain label(s) used for relays, e.g. "r". */
+  subdomain: string;
   /** Suffix appended to correspondents' domains, e.g. ".r.yourdomain.tld". */
   suffix: string;
 }
+
+const SAFE_SENDER_LOCAL = /^[a-z0-9._+-]+$/i;
 
 /** Whether an address has a valid dot-atom local part and valid multi-label DNS domain. */
 export function isValidAddress(address: string): boolean {
@@ -205,8 +204,15 @@ export function isOwnAddress(address: string, relay: Relay): boolean {
   return domain === relay.domain || domain.endsWith(`.${relay.domain}`);
 }
 
+function isSenderRelayAddress(address: string, relay: Relay): boolean {
+  if (domainOf(address) !== relay.domain) return false;
+  const at = address.lastIndexOf("@");
+  const local = address.slice(0, at).toLowerCase();
+  return local.startsWith(`${relay.subdomain}+`) && local.includes("=");
+}
+
 export function isRelayAddress(address: string, relay: Relay): boolean {
-  return domainOf(address).endsWith(relay.suffix);
+  return domainOf(address).endsWith(relay.suffix) || isSenderRelayAddress(address, relay);
 }
 
 function canRelay(address: string, relay: Relay): boolean {
@@ -221,10 +227,36 @@ export function toRelayAddress(address: string, relay: Relay): string | null {
   return `${address.slice(0, at)}@${address.slice(at + 1).toLowerCase()}${relay.suffix}`;
 }
 
+/**
+ * Encodes an external sender into an apex-domain local part (`r+local=domain@yourdomain`)
+ * for inbound From headers so Cloudflare Email Sending accepts it and quoted replies scrub cleanly.
+ */
+export function toSenderRelayAddress(address: string, relay: Relay): string | null {
+  if (!canRelay(address, relay)) return null;
+  const at = address.lastIndexOf("@");
+  const local = address.slice(0, at);
+  const domain = address.slice(at + 1).toLowerCase();
+  if (!SAFE_SENDER_LOCAL.test(local)) return null;
+  const encodedLocal = `${relay.subdomain}+${local}=${domain}`;
+  return encodedLocal.length <= 64 ? `${encodedLocal}@${relay.domain}` : null;
+}
+
 export function fromRelayAddress(relayAddress: string, relay: Relay): string | null {
-  if (!isRelayAddress(relayAddress, relay)) return null;
+  if (domainOf(relayAddress).endsWith(relay.suffix)) {
+    const at = relayAddress.lastIndexOf("@");
+    const domain = relayAddress.slice(at + 1, relayAddress.length - relay.suffix.length).toLowerCase();
+    const address = `${relayAddress.slice(0, at)}@${domain}`;
+    return canRelay(address, relay) ? address : null;
+  }
+  if (!isSenderRelayAddress(relayAddress, relay)) return null;
   const at = relayAddress.lastIndexOf("@");
-  const domain = relayAddress.slice(at + 1, relayAddress.length - relay.suffix.length).toLowerCase();
-  const address = `${relayAddress.slice(0, at)}@${domain}`;
+  const local = relayAddress.slice(0, at);
+  if (local.length > 64) return null;
+  const rest = local.slice(relay.subdomain.length + 1);
+  const eq = rest.lastIndexOf("=");
+  if (eq <= 0) return null;
+  const origLocal = rest.slice(0, eq);
+  if (!SAFE_SENDER_LOCAL.test(origLocal)) return null;
+  const address = `${origLocal}@${rest.slice(eq + 1).toLowerCase()}`;
   return canRelay(address, relay) ? address : null;
 }

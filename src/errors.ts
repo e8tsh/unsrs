@@ -8,7 +8,8 @@ export class TransientError extends Error {}
 // Best-effort heuristic: Cloudflare's SendEmail binding throws untyped Errors without
 // structured SMTP status codes, so match known permanent failure phrases and treat
 // everything else as retryable.
-const PERMANENT_SEND_ERROR = /\b(not verified|not allowed|invalid|exceeds|blocked|rejected|55\d)\b/i;
+const PERMANENT_SEND_ERROR =
+  /\b(not verified|not allowed|invalid (?:email|address|recipient|sender|header|message|format|domain)|exceeds|blocked|rejected|55\d)\b/i;
 
 export function isPermanentSendError(message: string): boolean {
   return PERMANENT_SEND_ERROR.test(message);

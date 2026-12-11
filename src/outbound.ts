@@ -3,6 +3,7 @@
 
 import {
   ATEXT,
+  domainOf,
   formatList,
   fromRelayAddress,
   isOwnAddress,
@@ -62,9 +63,19 @@ export function prepareOutbound(entity: Entity, envelopeTo: string, config: Conf
     ];
   }
 
+  const inboxDomain = domainOf(config.inbox);
+  const recipientDomains = [recipient, ...to.shown.map((m) => m.address), ...cc.shown.map((m) => m.address)].map(
+    domainOf,
+  );
+  const stripInboxIds = !recipientDomains.includes(inboxDomain);
+
   const copied = OUTBOUND_COPIED_HEADERS.flatMap((name) => {
     const h = getLastHeader(headers, name);
-    return h ? [h.raw] : [];
+    if (!h) return [];
+    if (stripInboxIds && (name === "in-reply-to" || name === "references")) {
+      return filterMessageIds(h, inboxDomain);
+    }
+    return [h.raw];
   });
 
   const lines = [
@@ -133,6 +144,16 @@ function extractRecipients(headers: Header[], config: Config) {
   };
 }
 
+function filterMessageIds(h: Header, hiddenDomain: string): string[] {
+  const ids = h.value.match(/<[^<>\s]+>/g);
+  if (!ids) return [h.raw];
+  const kept = ids.filter((id) => domainOf(id.slice(1, -1)) !== hiddenDomain);
+  if (kept.length === ids.length) return [h.raw];
+  if (kept.length === 0) return [];
+  const label = h.key === "in-reply-to" ? "In-Reply-To" : "References";
+  return [header(label, kept.join(" "))];
+}
+
 // Quoted replies, HTML links, and invites can contain relay addresses or your inbox:
 // rewrite them best-effort to correspondents' real addresses and your public one.
 function scrubber(config: Config): TextEdit {
@@ -140,9 +161,19 @@ function scrubber(config: Config): TextEdit {
   const at = config.inbox.lastIndexOf("@");
   const inboxLocal = escapeRegex(config.inbox.slice(0, at));
   const inboxDomain = escapeRegex(config.inbox.slice(at + 1));
+  const relaySub = escapeRegex(config.relay.subdomain);
+  const relayDomain = escapeRegex(config.relay.domain);
 
   const relayed = new RegExp(
     `(?<![${ATEXT}.])([${ATEXT}.]{1,64})@([a-z0-9-]+(?:\\.[a-z0-9-]+)+)${escapeRegex(config.relay.suffix)}(?!\\.[a-z0-9]|[a-z0-9-])`,
+    "gi",
+  );
+  const senderRelayed = new RegExp(
+    `(?<![${ATEXT}.])${relaySub}\\+([a-z0-9._+-]{1,64})=([a-z0-9-]+(?:\\.[a-z0-9-]+)+)@${relayDomain}(?!\\.[a-z0-9]|[a-z0-9-])`,
+    "gi",
+  );
+  const htmlSenderRelayed = new RegExp(
+    `(?<![${ATEXT}.])${relaySub}(?:\\+|%2b)([a-z0-9._+-]{1,64})(?:=|%3d)([a-z0-9-]+(?:\\.[a-z0-9-]+)+)(?:@|%40|&#0*64;|&#x0*40;)${relayDomain}(?!\\.[a-z0-9]|[a-z0-9-])`,
     "gi",
   );
   const inbox = new RegExp(`(?<![${ATEXT}.])${escapeRegex(config.inbox)}(?!\\.[a-z0-9]|[a-z0-9-])`, "gi");
@@ -152,8 +183,13 @@ function scrubber(config: Config): TextEdit {
   );
 
   return (text, kind) => {
-    let out = text.replace(relayed, "$1@$2").replace(inbox, () => config.address);
-    if (kind === "html") out = out.replace(htmlEncodedInbox, () => config.address);
+    let out = text
+      .replace(relayed, "$1@$2")
+      .replace(senderRelayed, "$1@$2")
+      .replace(inbox, () => config.address);
+    if (kind === "html") {
+      out = out.replace(htmlSenderRelayed, "$1@$2").replace(htmlEncodedInbox, () => config.address);
+    }
     return out;
   };
 }

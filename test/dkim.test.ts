@@ -102,12 +102,15 @@ describe("DKIM verification", () => {
     }
   });
 
-  test("enforces DNS key t=s (strict i= domain match), h= (hash), s= (service), and rejects malformed public keys", async () => {
+  test("enforces DNS key t=s, t=y (testing mode), h= (hash), s= (service), and rejects malformed public keys", async () => {
     const strictMismatch = await signedOwnerEmail({ selector: "strict", extraTags: "i=user@sub.mail.test" });
     assert.equal(await checkCount(strictMismatch), 0);
 
     const strictMatch = await signedOwnerEmail({ selector: "strict", extraTags: "i=user@mail.test" });
     assert.equal(await checkCount(strictMatch), 1);
+
+    const testingKey = await signedOwnerEmail({ selector: "testing" });
+    assert.equal(await checkCount(testingKey), 0);
 
     const sha1OnlyKey = await signedOwnerEmail({ selector: "sha1only" });
     assert.equal(await checkCount(sha1OnlyKey), 0);
@@ -143,12 +146,14 @@ describe("DKIM verification", () => {
     assert.equal(parseTxtData('"v=DKIM1\\059 " "p=ABC"'), "v=DKIM1; p=ABC");
   });
 
-  test("dohResolveTxt parses TXT answers and retries once on transient HTTP 5xx", async () => {
+  test("dohResolveTxt parses TXT answers, avoids cacheEverything, and bypasses cache on retry", async () => {
+    const seenCf: Array<unknown> = [];
     let calls = 0;
     await withMockFetch(
-      async () => {
+      async (_url, init) => {
+        seenCf.push((init as { cf?: unknown } | undefined)?.cf);
         calls++;
-        if (calls === 1) return new Response("busy", { status: 503 });
+        if (calls === 1) return Response.json({ Status: 2 });
         return Response.json({
           Status: 0,
           Answer: [
@@ -162,6 +167,8 @@ describe("DKIM verification", () => {
         assert.equal(calls, 2);
       },
     );
+    assert.equal(seenCf[0], undefined);
+    assert.deepEqual(seenCf[1], { cacheTtl: 0 });
   });
 
   test("dohResolveTxt returns empty array on NXDOMAIN and non-retryable 4xx", async () => {

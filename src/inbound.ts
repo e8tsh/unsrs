@@ -2,7 +2,9 @@
 // relay address, then deliver it to the inbox.
 
 import {
+  domainOf,
   formatList,
+  formatMailbox,
   isOwnAddress,
   isRelayAddress,
   isValidAddress,
@@ -11,6 +13,7 @@ import {
   phrase,
   sameAddress,
   toRelayAddress,
+  toSenderRelayAddress,
 } from "./address.ts";
 import { trustedResults, trustedSpamScore } from "./cloudflare.ts";
 import type { Config } from "./config.ts";
@@ -40,7 +43,7 @@ const COPIED_HEADERS = [
   "thread-index",
 ] as const;
 
-type Inbound = { drop: string } | { message: Uint8Array };
+type Inbound = { drop: string } | { from: string; message: Uint8Array };
 
 export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Config): Inbound {
   const { headers, body } = parseEntity(raw);
@@ -70,7 +73,7 @@ export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Co
   const to = toRelayList(parseAddressList(getLast(headers, "to")).mailboxes, config, true);
   const cc = toRelayList(parseAddressList(getLast(headers, "cc")).mailboxes, config, true);
 
-  const tag = subjectTag(headers, config);
+  const tag = subjectTag(headers, senderAddress, config);
   const subjectHeader = getLastHeader(headers, "subject");
   const subjectLine = !tag && subjectHeader ? subjectHeader.raw : header("Subject", tag + (subjectHeader?.value ?? ""));
   const dateLine = getLastHeader(headers, "date")?.raw ?? header("Date", rfc2822Date());
@@ -80,13 +83,14 @@ export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Co
     return h ? [h.raw] : [];
   });
 
+  const fromAddress = toSenderRelayAddress(senderAddress, config.relay) ?? config.address;
   const lines = [
-    header("From", `${phrase(sender?.name || senderAddress, `via ${config.relay.domain}`)} <${config.address}>`),
+    header("From", `${phrase(sender?.name || senderAddress)} <${fromAddress}>`),
     header(
       "Reply-To",
       effectiveReplyTo.length ? formatList(effectiveReplyTo) : `${UNREPLYABLE_LOCAL}@${config.relay.domain}`,
     ),
-    header("To", to.length ? formatList(to) : config.address),
+    header("To", to.length ? formatList(to) : formatMailbox({ name: config.name, address: config.inbox })),
     ...(cc.length ? [header("Cc", formatList(cc))] : []),
     dateLine,
     subjectLine,
@@ -96,23 +100,50 @@ export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Co
     ...copied,
     header(RELAY_HEADER, config.relay.domain),
   ];
-  return { message: concat([utf8Encoder.encode(`${lines.join("\r\n")}\r\n\r\n`), body]) };
+  return { from: fromAddress, message: concat([utf8Encoder.encode(`${lines.join("\r\n")}\r\n\r\n`), body]) };
 }
 
 function toRelayList(mailboxes: Mailbox[], config: Config, keepOwn: boolean): Mailbox[] {
   return mailboxes.flatMap((m) => {
     if (sameAddress(m.address, config.inbox)) return [];
-    if (isOwnAddress(m.address, config.relay)) return keepOwn && isValidAddress(m.address) ? [m] : [];
+    if (isOwnAddress(m.address, config.relay)) {
+      if (!keepOwn || !isValidAddress(m.address) || isRelayAddress(m.address, config.relay)) return [];
+      if (sameAddress(m.address, config.address)) {
+        return [{ name: m.name || config.name, address: config.inbox }];
+      }
+      if (config.catchAll && domainOf(m.address) === config.relay.domain) {
+        return [{ name: m.name || m.address, address: config.inbox }];
+      }
+      return [m];
+    }
     const relayed = toRelayAddress(m.address, config.relay);
     return relayed ? [{ ...m, address: relayed }] : [];
   });
 }
 
-function subjectTag(headers: Header[], config: Config): string {
+function subjectTag(headers: Header[], senderAddress: string, config: Config): string {
   const score = trustedSpamScore(headers);
   if (config.spamThreshold !== null && score !== null && score >= config.spamThreshold) return "[spam] ";
-  const dmarc = trustedResults(headers)?.find((r) => r.method === "dmarc");
-  return dmarc?.result === "fail" ? "[unverified] " : "";
+  const results = trustedResults(headers);
+  if (!results) return "[unverified] ";
+  const dmarc = results.find((r) => r.method === "dmarc");
+  if (dmarc?.result === "pass") return "";
+  if (dmarc?.result === "fail") return "[unverified] ";
+  const senderDomain = domainOf(senderAddress);
+  const authenticated = results.some(
+    (r) =>
+      (r.method === "dkim" && r.result === "pass" && alignedDomain(r.props["header.d"] ?? "", senderDomain)) ||
+      (r.method === "spf" &&
+        r.result === "pass" &&
+        alignedDomain(domainOf(r.props["smtp.mailfrom"] ?? ""), senderDomain)),
+  );
+  return authenticated ? "" : "[unverified] ";
+}
+
+function alignedDomain(authDomain: string, fromDomain: string): boolean {
+  const a = authDomain.trim().toLowerCase();
+  const b = fromDomain.trim().toLowerCase();
+  return Boolean(a && b) && (a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`));
 }
 
 // Cloudflare replaces our Message-ID, so the original one rides along in

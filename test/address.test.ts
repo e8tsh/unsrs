@@ -4,12 +4,14 @@ import {
   domainOf,
   fromRelayAddress,
   isOwnAddress,
+  isRelayAddress,
   parseAddressList,
   parseSingleMailbox,
   phrase,
   toRelayAddress,
+  toSenderRelayAddress,
 } from "../src/address.ts";
-import { decodeWords, unquoteString } from "../src/message.ts";
+import { decodeWords } from "../src/message.ts";
 import { config } from "./helpers.ts";
 
 describe("address parsing and relay encoding", () => {
@@ -22,16 +24,22 @@ describe("address parsing and relay encoding", () => {
     assert.equal(isOwnAddress("owner.dev", config.relay), false);
   });
 
-  test("relay address helpers round-trip external addresses and reject own-domain loops", () => {
+  test("relay address helpers round-trip subdomain and sender-local relays and reject loops", () => {
     assert.equal(toRelayAddress("Alice@Example.COM", config.relay), "Alice@example.com.r.owner.dev");
     assert.equal(fromRelayAddress("Alice@example.com.r.owner.dev", config.relay), "Alice@example.com");
     assert.equal(fromRelayAddress("x@owner.dev.r.owner.dev", config.relay), null);
+
+    assert.equal(toSenderRelayAddress("Alice+tag@Example.COM", config.relay), "r+Alice+tag=example.com@owner.dev");
+    assert.equal(fromRelayAddress("r+Alice+tag=example.com@owner.dev", config.relay), "Alice+tag@example.com");
+    assert.equal(isRelayAddress("r+Alice+tag=example.com@owner.dev", config.relay), true);
+    assert.equal(isRelayAddress("r+newsletter@owner.dev", config.relay), false);
+    assert.equal(toSenderRelayAddress("a=b@example.com", config.relay), null);
+    assert.equal(toSenderRelayAddress(`${"a".repeat(55)}@example.com`, config.relay), null);
+    assert.equal(fromRelayAddress("r+x=owner.dev@owner.dev", config.relay), null);
   });
 
-  test("phrase truncates long names before appending a suffix", () => {
-    const out = unquoteString(phrase("A".repeat(90), "via owner.dev"));
-    assert.ok(out.length <= 80);
-    assert.ok(out.endsWith(" via owner.dev"));
+  test("phrase truncates long display names to 80 characters", () => {
+    assert.equal(phrase("A".repeat(90)).length, 80);
   });
 
   test("parseAddressList decodes RFC 2047 display names and flags unparseable items", () => {

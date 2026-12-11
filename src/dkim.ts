@@ -17,7 +17,6 @@ interface DkimOptions {
 
 const MAX_SIGNATURES_TO_CHECK = 5;
 const MIN_RSA_KEY_BITS = 1024;
-const DOH_CACHE_TTL_SECONDS = 300;
 const DOH_RETRY_DELAY_MS = 250;
 
 /** Parses semicolon-separated DKIM tag=value pairs, rejecting duplicate tags. */
@@ -173,7 +172,10 @@ async function verifyOne(
       const services = splitColonList(keyTags.s);
       if (!services.includes("*") && !services.includes("email")) continue;
     }
-    if (keyTags.t && splitColonList(keyTags.t).includes("s") && auidDomain && auidDomain !== targetDomain) {
+    const flags = keyTags.t ? splitColonList(keyTags.t) : [];
+    // RFC 6376 §3.6.1: testing-mode keys (t=y) must not authenticate messages.
+    if (flags.includes("y")) continue;
+    if (flags.includes("s") && auidDomain && auidDomain !== targetDomain) {
       continue;
     }
 
@@ -378,7 +380,7 @@ function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-/** Resolves TXT records via Cloudflare DoH with edge caching and one retry on transient errors. */
+/** Resolves TXT records via Cloudflare DoH with one uncached retry on transient errors. */
 export async function dohResolveTxt(name: string, retryDelayMs = DOH_RETRY_DELAY_MS): Promise<string[]> {
   const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=TXT`;
   let lastError: unknown;
@@ -386,10 +388,12 @@ export async function dohResolveTxt(name: string, retryDelayMs = DOH_RETRY_DELAY
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
     try {
+      // Do not force cacheEverything: SERVFAIL returns HTTP 200 with Status: 2 and
+      // must not be cached. Bypass edge cache on retry.
       const response = await fetch(url, {
         headers: { Accept: "application/dns-json" },
         signal: AbortSignal.timeout(5000),
-        cf: { cacheTtl: DOH_CACHE_TTL_SECONDS, cacheEverything: true },
+        ...(attempt > 0 ? { cf: { cacheTtl: 0 } } : {}),
       });
       if (response.status === 408 || response.status === 429 || response.status >= 500) {
         lastError = new Error(`DoH returned ${response.status}`);

@@ -37,9 +37,24 @@ describe("routing and delivery planning", () => {
     });
   });
 
-  test("drops second REST copy and promotes Cc-only recipients to To", () => {
+  test("sends later copies on Resend for idempotent failover, drops them on Scaleway, and promotes Cc-only to To", () => {
     const resendCfg = { ...config, provider: "resend" as const };
-    assert.deepEqual(planDelivery(baseOutbound({ first: false }), "signed-recipient", resendCfg), {
+    const scalewayCfg = { ...config, provider: "scaleway" as const, scalewayProjectId: "proj-1" };
+
+    const resendSecond = planDelivery(
+      baseOutbound({ first: false, exposed: ["direct@ext.test"] }),
+      "signed-recipient",
+      resendCfg,
+    );
+    assert.deepEqual(resendSecond, {
+      action: "send-api",
+      to: [{ name: "Alice", address: "alice@a.com" }],
+      cc: [],
+      detail: "to alice@a.com",
+      warnExposed: false,
+    });
+
+    assert.deepEqual(planDelivery(baseOutbound({ first: false }), "signed-recipient", scalewayCfg), {
       action: "drop",
       detail: "sent with the first recipient",
     });
@@ -106,8 +121,10 @@ describe("routing and delivery planning", () => {
 
   test("classifies permanent vs transient send errors", () => {
     assert.equal(isPermanentSendError("Destination address is not verified"), true);
+    assert.equal(isPermanentSendError("invalid recipient address"), true);
     assert.equal(isPermanentSendError("Message exceeds 25 MiB limit"), true);
     assert.equal(isPermanentSendError("550 5.1.1 user unknown"), true);
+    assert.equal(isPermanentSendError("invalid upstream gateway response"), false);
     assert.equal(isPermanentSendError("network timeout connecting to upstream"), false);
   });
 

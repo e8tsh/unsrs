@@ -74,8 +74,10 @@ describe("worker orchestration & end-to-end pipeline", () => {
 
     assert.deepEqual(rejected, []);
     assert.equal(sentRaw.length, 1);
-    assert.equal(sentRaw[0].from, "me@owner.dev");
+    assert.equal(sentRaw[0].from, "r+alice=ext.test@owner.dev");
     assert.equal(sentRaw[0].to, "owner@mail.test");
+    assert.match(sentRaw[0].body, /From: Alice <r\+alice=ext\.test@owner\.dev>/);
+    assert.match(sentRaw[0].body, /To: Owner <owner@mail\.test>/);
     assert.match(sentRaw[0].body, /Reply-To: Alice <alice@ext\.test\.r\.owner\.dev>/);
     assert.deepEqual(entries, [{ from: "alice@ext.test", to: "me@owner.dev", result: "sent", detail: "to inbox" }]);
   });

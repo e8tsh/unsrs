@@ -28,9 +28,7 @@ function buildWorkerEnv() {
   const allowedDestinations = sendEmailDestinations(config);
   return {
     EMAIL: bindings.sendEmail(
-      allowedDestinations.length > 0
-        ? { allowedSenderAddresses: [config.address], allowedDestinationAddresses: allowedDestinations }
-        : { allowedSenderAddresses: [config.address] },
+      allowedDestinations.length > 0 ? { allowedDestinationAddresses: allowedDestinations } : undefined,
     ),
     ADDRESS: bindings.text(config.address),
     INBOX: bindings.text(config.inbox),

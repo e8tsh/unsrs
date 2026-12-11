@@ -29,6 +29,34 @@ describe("inbound rewriting", () => {
     assert.equal(getLast(parseEntity(unverifiedRes.message).headers, "subject"), "[unverified] Offer");
   });
 
+  test("tags spoofed dmarc=none mail as [unverified] while leaving aligned SPF/DKIM and dmarc=pass untagged", () => {
+    const make = (authResults: string) =>
+      enc(
+        [
+          "Received: from mx.ext.test by cloudflare-email.net",
+          `Authentication-Results: mx.cloudflare.net; ${authResults}`,
+          "Received: by mx.ext.test",
+          "From: Alice <alice@ext.test>",
+          "To: me@owner.dev",
+          "Subject: Hello",
+          "",
+          "Hi",
+        ].join("\n"),
+      );
+
+    const subjectOf = (raw: Uint8Array) => {
+      const res = prepareInbound(raw, "alice@ext.test", config);
+      assert.ok("message" in res);
+      return getLast(parseEntity(res.message).headers, "subject");
+    };
+
+    assert.equal(subjectOf(make("dmarc=pass header.from=ext.test")), "Hello");
+    assert.equal(subjectOf(make("dmarc=none; dkim=pass header.d=ext.test")), "Hello");
+    assert.equal(subjectOf(make("dmarc=none; spf=pass smtp.mailfrom=b@mail.ext.test")), "Hello");
+    assert.equal(subjectOf(make("dmarc=none; dkim=pass header.d=attacker.com")), "[unverified] Hello");
+    assert.equal(subjectOf(make("dmarc=none; spf=softfail smtp.mailfrom=alice@ext.test")), "[unverified] Hello");
+  });
+
   test("ignores a forged lower X-CF-SpamH-Score when no second Received line is present", () => {
     const spamCfg = { ...config, spamThreshold: 5 };
     const forged = enc(
@@ -64,8 +92,10 @@ describe("inbound rewriting", () => {
     const hdrs = parseEntity(res.message).headers;
     assert.equal(getLast(hdrs, "reply-to"), "=?UTF-8?B?w4lyaWM=?= <eric@ext.test.r.owner.dev>");
     const fromVal = getLast(hdrs, "from") ?? "";
-    assert.ok(!fromVal.includes("via owner.dev"));
-    assert.equal(decodeWords(fromVal.replace(/ <.*>$/, "")), "Éric via owner.dev");
+    assert.equal(fromVal, "=?UTF-8?B?w4lyaWM=?= <r+eric=ext.test@owner.dev>");
+    assert.equal(decodeWords(fromVal.replace(/ <.*>$/, "")), "Éric");
+    assert.equal(res.from, "r+eric=ext.test@owner.dev");
+    assert.equal(getLast(hdrs, "to"), "Owner <owner@mail.test>");
   });
 
   test("truncates huge References preserving thread root and latest Message-ID", () => {
@@ -119,13 +149,25 @@ describe("inbound rewriting", () => {
     assert.deepEqual(prepareInbound(envLoop, "owner@mail.test", config), { drop: "sent by the owner" });
   });
 
-  test("keeps the 'via yourdomain' suffix when the sender name exceeds 80 characters", () => {
-    const mail = enc(`From: ${"A".repeat(90)} <alice@ext.test>\nTo: me@owner.dev\nSubject: Hi\n\nBody`);
-    const res = prepareInbound(mail, "alice@ext.test", config);
+  test("truncates long sender names and falls back to ADDRESS when sender relay exceeds 64 chars", () => {
+    const longSender = `${"a".repeat(55)}@ext.test`;
+    const mail = enc(`From: ${"A".repeat(90)} <${longSender}>\nTo: me@owner.dev\nSubject: Hi\n\nBody`);
+    const res = prepareInbound(mail, longSender, config);
     assert.ok("message" in res);
+    assert.equal(res.from, "me@owner.dev");
     const from = getLast(parseEntity(res.message).headers, "from") ?? "";
-    assert.match(from, /^"A+ via owner\.dev" <me@owner\.dev>$/);
-    assert.ok(from.replace(/^"|" <.*>$/g, "").length <= 80);
+    assert.equal(from, `${"A".repeat(80)} <me@owner.dev>`);
+  });
+
+  test("rewrites own To addresses to INBOX so Reply All omits self while preserving catch-all alias names", () => {
+    const catchAllMail = enc(
+      "From: Alice <alice@ext.test>\nTo: shop@owner.dev, Bob <bob@ext.test>\nCc: me@owner.dev\n\nHi",
+    );
+    const res = prepareInbound(catchAllMail, "alice@ext.test", { ...config, catchAll: true });
+    assert.ok("message" in res);
+    const hdrs = parseEntity(res.message).headers;
+    assert.equal(getLast(hdrs, "to"), '"shop@owner.dev" <owner@mail.test>, Bob <bob@ext.test.r.owner.dev>');
+    assert.equal(getLast(hdrs, "cc"), "Owner <owner@mail.test>");
   });
 
   test("adds an RFC 2822 Date header when inbound mail omits Date", () => {

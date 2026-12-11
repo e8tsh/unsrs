@@ -1,4 +1,4 @@
-import { domainOf, isOwnAddress, isValidAddress, isValidDnsName, type Relay } from "./address.ts";
+import { domainOf, isOwnAddress, isRelayAddress, isValidAddress, isValidDnsName, type Relay } from "./address.ts";
 
 export interface Env {
   EMAIL: SendEmail;
@@ -66,7 +66,7 @@ export interface Config {
   inbox: string;
   name: string;
   /** Relay suffix format: `.${subdomain}.${domain}` (e.g. `.r.yourdomain.tld`). */
-  relay: Relay & { subdomain: string };
+  relay: Relay;
   catchAll: boolean;
   spamThreshold: number | null;
   allowedRecipients: string[];
@@ -100,6 +100,7 @@ export function loadConfig(env: Partial<Env>): Config {
     throw new Error("RELAY_SUBDOMAIN + domain is too long for relay addresses");
   }
   const relay = { domain, subdomain, suffix };
+  if (isRelayAddress(address, relay)) throw new Error(`invalid ADDRESS "${env.ADDRESS}"`);
 
   const inbox = (env.INBOX ?? "").trim().toLowerCase();
   if (!inbox) throw new Error("INBOX is not set");

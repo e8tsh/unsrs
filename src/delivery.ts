@@ -56,7 +56,9 @@ export function planDelivery(outbound: Outbound, via: "signed-recipient" | "spf"
   if (!apiRecipients.every((m) => isAllowed(m.address))) {
     return { action: "reject", detail: "recipient not allowed", smtpReject: "not allowed" };
   }
-  if (!outbound.first) {
+  // Scaleway has no idempotency key, so only the first relay copy dispatches group mail.
+  // Resend deduplicates retries and fan-out copies via Idempotency-Key, giving failover if copy #1 expires.
+  if (config.provider === "scaleway" && !outbound.first) {
     return { action: "drop", detail: "sent with the first recipient" };
   }
 

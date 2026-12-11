@@ -151,4 +151,63 @@ describe("outbound rewriting and scrubbing", () => {
     assert.match(decoded, /reply to alice@a\.com<\/p>/);
     assert.doesNotMatch(decoded, /alice@a\.com\.r\.owner\.dev/);
   });
+
+  test("scrubs Outlook-style quoted sender relays and INBOX back to real addresses", () => {
+    const html =
+      '<p>From: Alice &lt;<a href="mailto:r%2Balice%3Da.com%40owner.dev">r+alice=a.com@owner.dev</a>&gt;</p>' +
+      '<p>To: Owner &lt;<a href="mailto:owner@mail.test">owner@mail.test</a>&gt;</p>';
+    const raw = enc(
+      ["From: owner@mail.test", "To: alice@a.com.r.owner.dev", "Content-Type: text/html; charset=utf-8", "", html].join(
+        "\n",
+      ),
+    );
+
+    const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", config);
+    assert.ok(out);
+    const decoded = dec(decodeBase64Lenient(parseEntity(out.message).body));
+    assert.equal(
+      decoded,
+      '<p>From: Alice &lt;<a href="mailto:alice@a.com">alice@a.com</a>&gt;</p>' +
+        '<p>To: Owner &lt;<a href="mailto:me@owner.dev">me@owner.dev</a>&gt;</p>',
+    );
+  });
+
+  test("strips private INBOX-domain Message-IDs from In-Reply-To and References when emailing outside", () => {
+    const raw = enc(
+      [
+        "From: owner@mail.test",
+        "To: alice@a.com.r.owner.dev",
+        "In-Reply-To: <own-1@mail.test>",
+        "References: <alice-0@a.com> <own-1@mail.test> <gmail-2@mail.gmail.com>",
+        "Subject: Follow-up",
+        "",
+        "Hi",
+      ].join("\n"),
+    );
+
+    const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", config);
+    assert.ok(out);
+    const hdrs = parseEntity(out.message).headers;
+    assert.equal(getLast(hdrs, "in-reply-to"), undefined);
+    assert.equal(getLast(hdrs, "references"), "<alice-0@a.com> <gmail-2@mail.gmail.com>");
+
+    const sameDomain = prepareOutbound(
+      parseEntity(
+        enc(
+          [
+            "From: owner@mail.test",
+            "To: peer@mail.test.r.owner.dev",
+            "In-Reply-To: <peer-1@mail.test>",
+            "Subject: Hi",
+            "",
+            "Body",
+          ].join("\n"),
+        ),
+      ),
+      "peer@mail.test.r.owner.dev",
+      config,
+    );
+    assert.ok(sameDomain);
+    assert.equal(getLast(parseEntity(sameDomain.message).headers, "in-reply-to"), "<peer-1@mail.test>");
+  });
 });

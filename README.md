@@ -92,7 +92,8 @@ To upgrade later from the CLI: `git pull && pnpm install && pnpm run deploy`.
 - **Direct recipients alongside relay addresses:** Including a non-relay address exposes your `INBOX` to them; `unsrs` emails you a warning. Bcc'ing a relay address alongside a direct recipient is rejected on `To`-signing providers like Gmail.
 - **Same-domain senders:** Built for personal domains. Mail from `other@yourdomain` gets `Reply-To: unreplyable@yourdomain` (`CATCH_ALL=false`) or is dropped (`CATCH_ALL=true`).
 - **Plus-addressing (`me+tag@yourdomain`):** Requires `CATCH_ALL=true`.
-- **REST providers (`resend` / `scaleway`):** Attachment ceiling is lower than Cloudflare's 25 MiB limit (Worker 128 MiB memory), calendar invites may become regular attachments, Outlook replies deliver individually (M365 doesn't sign `To`/`Cc`), Scaleway has no inline `content_id` or retry idempotency key, and group sends are dispatched by the first relay copy (permanent errors email `INBOX`).
+- **REST providers (`resend` / `scaleway`):** Attachment ceiling is lower than Cloudflare's 25 MiB limit (Worker 128 MiB memory), calendar invites may become regular attachments, and Outlook replies deliver individually (M365 doesn't sign `To`/`Cc`). Resend deduplicates group copies via `Idempotency-Key`; Scaleway has no idempotency key or inline `content_id` and dispatches group sends from the first relay copy only (permanent errors email `INBOX`).
+- **Logs:** Cloudflare Workers Observability logs delivery metadata (`from`, `to`, outcome) for 7 days by default; turn it off in **Workers → Settings → Observability** if you want zero logging.
 - **Address formats & threading:** Quoted local parts (`"a b"@example.com`) and non-ASCII addresses can't be encoded as relay addresses. Threading relies on `References` because Cloudflare assigns its own `Message-ID`.
 
 </details>
