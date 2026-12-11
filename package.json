@@ -31,7 +31,7 @@
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**' test/",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**' 'test/*.test.ts'",
     "deploy": "cf deploy"
   },
   "devDependencies": {
