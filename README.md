@@ -115,3 +115,5 @@ pnpm test        # unit & end-to-end tests with coverage
 ---
 
 Bug reports and feature requests: open a GitHub issue. Security issues: see [SECURITY.md](SECURITY.md).
+
+Licensed under [MIT](LICENSE).

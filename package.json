@@ -2,6 +2,7 @@
   "name": "unsrs",
   "version": "0.1.0",
   "description": "Use your own domain from any mailbox with one stateless Cloudflare Worker.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "keywords": [
