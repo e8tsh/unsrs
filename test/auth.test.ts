@@ -12,9 +12,30 @@ const checkOwner = (
 ) => verifyOwner(parseEntity(raw), { from, to }, config.inbox, config.relay, { resolveTxt, now: NOW, ...extra });
 
 describe("owner verification", () => {
-  test("accepts a Gmail-style reply via signed-recipient without Authentication-Results", async () => {
-    const msg = await signedOwnerEmail({ prefixHeaders: [] });
+  test("accepts a Gmail-style reply via signed-recipient when SPF passes for INBOX", async () => {
+    const msg = await signedOwnerEmail();
     assert.deepEqual(await checkOwner(msg), { ok: true, via: "signed-recipient" });
+  });
+
+  test("rejects a direct recipient resubmitting a signed copy to a listed relay address", async () => {
+    // You wrote to a relay address and bob@ext.test directly; bob replays his DKIM-valid copy.
+    const replayed = await signedOwnerEmail({
+      to: "alice@example.com.r.owner.dev, bob@ext.test",
+      spfMailFrom: "bob@ext.test",
+    });
+    const expected = { ok: false, reason: "spf did not pass for the inbox" };
+    assert.deepEqual(await checkOwner(replayed, "alice@example.com.r.owner.dev", "bob@ext.test"), expected);
+    assert.deepEqual(
+      await checkOwner(replayed, "alice@example.com.r.owner.dev", "bob@ext.test", { requireSignedTo: true }),
+      expected,
+    );
+
+    const noResults = await signedOwnerEmail({ prefixHeaders: [] });
+    assert.deepEqual(await checkOwner(noResults), expected);
+    const spfFail = await signedOwnerEmail({ spf: false });
+    assert.deepEqual(await checkOwner(spfFail), expected);
+    const forgedEnvelope = await signedOwnerEmail();
+    assert.deepEqual(await checkOwner(forgedEnvelope, "alice@example.com.r.owner.dev", "bob@ext.test"), expected);
   });
 
   test("rejects spoofed, multi-mailbox, and group-syntax From headers", async () => {
@@ -111,7 +132,7 @@ describe("owner verification", () => {
     assert.equal((await checkOwner(dupSubject)).ok, false);
   });
 
-  test("accepts Outlook unsigned-To via SPF fallback and blocks it under strictRecipient", async () => {
+  test("accepts Outlook unsigned-To via SPF fallback and blocks it under requireSignedTo", async () => {
     const outlook = await signedOwnerEmail({
       signed: ["from", "date", "subject", "message-id"],
       prefixHeaders: [
@@ -123,7 +144,7 @@ describe("owner verification", () => {
     });
     assert.deepEqual(await checkOwner(outlook), { ok: true, via: "spf" });
     assert.equal(
-      (await checkOwner(outlook, "alice@example.com.r.owner.dev", "owner@mail.test", { strictRecipient: true })).ok,
+      (await checkOwner(outlook, "alice@example.com.r.owner.dev", "owner@mail.test", { requireSignedTo: true })).ok,
       false,
     );
   });

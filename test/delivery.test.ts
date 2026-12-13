@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { buildExposureWarning, buildGroupFailureWarning, classifyRoute, planDelivery } from "../src/delivery.ts";
-import { isPermanentSendError } from "../src/errors.ts";
+import { cloudflareError, DeliveryError, TransientError } from "../src/errors.ts";
 import { getLast, parseEntity } from "../src/message.ts";
 import type { Outbound } from "../src/outbound.ts";
 import { config, dec } from "./helpers.ts";
@@ -13,7 +13,7 @@ const baseOutbound = (overrides: Partial<Outbound> = {}): Outbound => ({
   bcc: false,
   first: true,
   exposed: [],
-  message: new Uint8Array(),
+  buildMessage: () => new Uint8Array(),
   ...overrides,
 });
 
@@ -32,12 +32,11 @@ describe("routing and delivery planning", () => {
     assert.deepEqual(cfPlan, {
       action: "send-raw",
       recipient: "alice@a.com",
-      detail: "to alice@a.com",
       warnExposed: true,
     });
   });
 
-  test("sends later copies on Resend for idempotent failover, drops them on Scaleway, and promotes Cc-only to To", () => {
+  test("sends later copies on Resend for idempotent failover, sends individual copies on Scaleway, and promotes Cc-only to To", () => {
     const resendCfg = { ...config, provider: "resend" as const };
     const scalewayCfg = { ...config, provider: "scaleway" as const, scalewayProjectId: "proj-1" };
 
@@ -50,13 +49,14 @@ describe("routing and delivery planning", () => {
       action: "send-api",
       to: [{ name: "Alice", address: "alice@a.com" }],
       cc: [],
-      detail: "to alice@a.com",
       warnExposed: false,
     });
 
     assert.deepEqual(planDelivery(baseOutbound({ first: false }), "signed-recipient", scalewayCfg), {
-      action: "drop",
-      detail: "sent with the first recipient",
+      action: "send-api",
+      to: [{ name: "", address: "alice@a.com" }],
+      cc: [],
+      warnExposed: false,
     });
 
     const ccOnly = planDelivery(
@@ -68,7 +68,6 @@ describe("routing and delivery planning", () => {
       action: "send-api",
       to: [{ name: "Bob", address: "bob@b.com" }],
       cc: [],
-      detail: "to bob@b.com",
       warnExposed: false,
     });
   });
@@ -80,7 +79,6 @@ describe("routing and delivery planning", () => {
       action: "send-api",
       to: [{ name: "", address: "alice@a.com" }],
       cc: [],
-      detail: "to alice@a.com",
       warnExposed: false,
     });
 
@@ -93,33 +91,26 @@ describe("routing and delivery planning", () => {
     if (bccWarn.action === "send-api") assert.equal(bccWarn.warnExposed, true);
   });
 
-  test("rejects a disallowed envelope recipient before provider dispatch", () => {
-    const restricted = { ...config, allowedRecipients: ["bob@b.com"] };
-    assert.deepEqual(planDelivery(baseOutbound({ recipient: "alice@a.com" }), "signed-recipient", restricted), {
-      action: "reject",
-      detail: "recipient not allowed",
-      smtpReject: "not allowed",
-    });
-  });
-
-  test("enforces ALLOWED_RECIPIENTS consistently across both copies on REST fan-out", () => {
-    const restricted = { ...config, provider: "resend" as const, allowedRecipients: ["bob@b.com"] };
-    const out = baseOutbound({
-      recipient: "bob@b.com",
-      first: false,
-      to: [
-        { name: "", address: "disallowed@evil.com" },
-        { name: "", address: "bob@b.com" },
-      ],
-    });
-    assert.deepEqual(planDelivery(out, "signed-recipient", restricted), {
-      action: "reject",
-      detail: "recipient not allowed",
-      smtpReject: "not allowed",
-    });
+  test("uses structured Cloudflare errors before the legacy text fallback", () => {
+    for (const code of [
+      "E_RECIPIENT_SUPPRESSED",
+      "E_CONTENT_TOO_LARGE",
+      "E_HEADER_VALUE_INVALID",
+      "E_RECIPIENT_PLAN_RESTRICTED",
+    ]) {
+      const error = cloudflareError(Object.assign(new Error("timeout"), { code }));
+      assert.ok(error instanceof DeliveryError);
+      assert.equal(error.message, code);
+    }
+    for (const code of ["E_RATE_LIMIT_EXCEEDED", "E_DAILY_LIMIT_EXCEEDED", "E_EMAIL_SENDING_NOT_READY", "E_UNKNOWN"]) {
+      const error = cloudflareError(Object.assign(new Error("550 rejected"), { code }));
+      assert.ok(error instanceof TransientError);
+      assert.equal(error.message, code === "E_UNKNOWN" ? "cloudflare_unknown" : code);
+    }
   });
 
   test("classifies permanent vs transient send errors", () => {
+    const isPermanentSendError = (text: string) => cloudflareError(text) instanceof DeliveryError;
     assert.equal(isPermanentSendError("Destination address is not verified"), true);
     assert.equal(isPermanentSendError("invalid recipient address"), true);
     assert.equal(isPermanentSendError("Message exceeds 25 MiB limit"), true);

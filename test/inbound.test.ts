@@ -5,13 +5,11 @@ import { decodeWords, getAll, getLast, parseEntity } from "../src/message.ts";
 import { config, enc } from "./helpers.ts";
 
 describe("inbound rewriting", () => {
-  test("tags [spam] above threshold and [unverified] on DMARC fail", () => {
-    const spamCfg = { ...config, spamThreshold: 5 };
+  test("tags [unverified] on DMARC fail", () => {
     const spamMail = enc(
       [
         "Received: from mx.ext.test by cloudflare-email.net",
         "Authentication-Results: mx.cloudflare.net; dmarc=fail header.from=ext.test",
-        "X-CF-SpamH-Score: 6.2",
         "Received: by mx.ext.test",
         "From: a@ext.test",
         "To: me@owner.dev",
@@ -20,10 +18,6 @@ describe("inbound rewriting", () => {
         "Hi",
       ].join("\n"),
     );
-    const spamRes = prepareInbound(spamMail, "a@ext.test", spamCfg);
-    assert.ok("message" in spamRes);
-    assert.equal(getLast(parseEntity(spamRes.message).headers, "subject"), "[spam] Offer");
-
     const unverifiedRes = prepareInbound(spamMail, "a@ext.test", config);
     assert.ok("message" in unverifiedRes);
     assert.equal(getLast(parseEntity(unverifiedRes.message).headers, "subject"), "[unverified] Offer");
@@ -55,25 +49,6 @@ describe("inbound rewriting", () => {
     assert.equal(subjectOf(make("dmarc=none; spf=pass smtp.mailfrom=b@mail.ext.test")), "Hello");
     assert.equal(subjectOf(make("dmarc=none; dkim=pass header.d=attacker.com")), "[unverified] Hello");
     assert.equal(subjectOf(make("dmarc=none; spf=softfail smtp.mailfrom=alice@ext.test")), "[unverified] Hello");
-  });
-
-  test("ignores a forged lower X-CF-SpamH-Score when no second Received line is present", () => {
-    const spamCfg = { ...config, spamThreshold: 5 };
-    const forged = enc(
-      [
-        "Received: from direct-spammer.test by cloudflare-email.net",
-        "X-CF-SpamH-Score: 9.0",
-        "From: spammer@evil.test",
-        "To: me@owner.dev",
-        "Subject: Buy now",
-        "X-CF-SpamH-Score: 0",
-        "",
-        "Hi",
-      ].join("\n"),
-    );
-    const res = prepareInbound(forged, "spammer@evil.test", spamCfg);
-    assert.ok("message" in res);
-    assert.equal(getLast(parseEntity(res.message).headers, "subject"), "[spam] Buy now");
   });
 
   test("omits own-domain Reply-To so replying falls back to sender instead of looping", () => {

@@ -5,6 +5,7 @@ import {
   fromRelayAddress,
   isOwnAddress,
   isRelayAddress,
+  isValidAddress,
   parseAddressList,
   parseSingleMailbox,
   phrase,
@@ -36,6 +37,18 @@ describe("address parsing and relay encoding", () => {
     assert.equal(toSenderRelayAddress("a=b@example.com", config.relay), null);
     assert.equal(toSenderRelayAddress(`${"a".repeat(55)}@example.com`, config.relay), null);
     assert.equal(fromRelayAddress("r+x=owner.dev@owner.dev", config.relay), null);
+  });
+
+  test("enforces 254 bytes on both direct addresses and completed relay paths", () => {
+    const addr = (len: number) => `x@${"a".repeat(62)}.${"b".repeat(62)}.${"c".repeat(62)}.${"d".repeat(len - 191)}`;
+    assert.ok(isValidAddress(addr(254)));
+    assert.equal(isValidAddress(addr(255)), false);
+    const max = 254 - config.relay.suffix.length;
+    const valid = toRelayAddress(addr(max), config.relay);
+    assert.equal(valid?.length, 254);
+    assert.equal(fromRelayAddress(valid ?? "", config.relay), addr(max));
+    assert.equal(toRelayAddress(addr(max + 1), config.relay), null);
+    assert.equal(fromRelayAddress(addr(max + 1) + config.relay.suffix, config.relay), null);
   });
 
   test("phrase truncates long display names to 80 characters", () => {

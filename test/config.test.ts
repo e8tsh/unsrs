@@ -1,28 +1,41 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { parseEnv } from "node:util";
-import { loadConfig, loadDeployOptions, resolveDeployEnv, sendEmailDestinations } from "../src/config.ts";
+import {
+  loadBuildConfig,
+  loadConfig,
+  loadDeployOptions,
+  resolveDeployEnv,
+  sendEmailDestinations,
+} from "../src/config.ts";
 
 describe("configuration loading", () => {
+  test("rejects the reserved address and a domain too long for it", () => {
+    const INBOX = "box@mail.test";
+    assert.throws(() => loadConfig({ ADDRESS: "Unreplyable@owner.dev", INBOX }), /reserved/);
+    const domain = `${"abc.".repeat(61)}com`;
+    assert.throws(() => loadConfig({ ADDRESS: `x@${domain}`, INBOX }), /domain is too long/);
+  });
+
+  test("build configuration distinguishes runtime prompts from incomplete settings", () => {
+    assert.equal(loadBuildConfig({ NAME: "ambient", WORKER_NAME: "relay" }, false), null);
+    assert.throws(() => loadBuildConfig({}, true), /ADDRESS/);
+    assert.throws(() => loadBuildConfig({ PROVIDER: "resend" }, false), /ADDRESS/);
+    assert.throws(() => loadBuildConfig({ ADDRESS: "me@owner.dev" }, false), /INBOX/);
+    const env = { ADDRESS: "me@owner.dev", INBOX: "owner@mail.test", SCALEWAY_PROJECT_ID: "project" };
+    assert.throws(() => loadBuildConfig(env, true), /PROVIDER=scaleway/);
+    assert.equal(loadBuildConfig({ ...env, PROVIDER: "scaleway" }, true)?.provider, "scaleway");
+    assert.equal(resolveDeployEnv(null, { PROVIDER_KEY: "ignored" }).PROVIDER_KEY, undefined);
+  });
+
   test("rejects INBOX on the deployment domain", () => {
     assert.throws(() => loadConfig({ ADDRESS: "me@owner.dev", INBOX: "x@owner.dev" }), /invalid INBOX/);
   });
 
   test("rejects non-boolean flag values", () => {
     assert.throws(
-      () => loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test", STRICT_RECIPIENT: "yes" }),
-      /invalid STRICT_RECIPIENT/,
-    );
-  });
-
-  test("rejects non-numeric SPAM_THRESHOLD and invalid ALLOWED_RECIPIENTS entries", () => {
-    assert.throws(
-      () => loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test", SPAM_THRESHOLD: "abc" }),
-      /invalid SPAM_THRESHOLD/,
-    );
-    assert.throws(
-      () => loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test", ALLOWED_RECIPIENTS: "bad" }),
-      /invalid ALLOWED_RECIPIENTS/,
+      () => loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test", REQUIRE_SIGNED_TO: "yes" }),
+      /invalid REQUIRE_SIGNED_TO/,
     );
   });
 
@@ -56,15 +69,8 @@ describe("configuration loading", () => {
   });
 
   test("sendEmailDestinations scopes Cloudflare send_email binding with least privilege", () => {
-    const cfUnrestricted = loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test" });
-    assert.deepEqual(sendEmailDestinations(cfUnrestricted), []);
-
-    const cfRestricted = loadConfig({
-      ADDRESS: "me@owner.dev",
-      INBOX: "owner@mail.test",
-      ALLOWED_RECIPIENTS: "alice@a.com, owner@mail.test",
-    });
-    assert.deepEqual(sendEmailDestinations(cfRestricted), ["alice@a.com", "owner@mail.test"]);
+    const cloudflare = loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test" });
+    assert.deepEqual(sendEmailDestinations(cloudflare), []);
 
     const resend = loadConfig({ ADDRESS: "me@owner.dev", INBOX: "owner@mail.test", PROVIDER: "resend" });
     assert.deepEqual(sendEmailDestinations(resend), ["owner@mail.test"]);
@@ -77,6 +83,7 @@ describe("configuration loading", () => {
     const envWithFile = resolveDeployEnv(fromDotEnv, ambientShell, (msg) => warnings.push(msg));
 
     assert.equal(warnings.length, 2);
+    assert.equal(envWithFile.PROVIDER_KEY, undefined);
     assert.ok(warnings.some((w) => /PROVIDER_KEY in \.env is ignored/.test(w)));
     assert.ok(warnings.some((w) => /unknown env key "DOMAIN"/.test(w)));
     assert.equal(loadConfig(envWithFile).name, "");

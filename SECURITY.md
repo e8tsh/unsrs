@@ -1,35 +1,160 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
-Only the latest commit on `main` is supported with security fixes.
+Security corrections apply only to the latest commit on `main`.
 
-## Reporting a Vulnerability
+## Report a vulnerability
 
-Please do not open a public GitHub issue for security vulnerabilities.
-Use GitHub's **Private Vulnerability Reporting** (under the repository's **Security** tab) and include:
+Do not report a vulnerability in a public issue.
 
-- the trust boundary violated,
-- a minimal raw RFC 5322 message or configuration that reproduces the issue, and
-- the affected setup (`PROVIDER`, `STRICT_RECIPIENT`, inbox provider).
+1. Open the **Security** tab of the repository.
+2. Click **Report a vulnerability**.
+3. Give this data:
+   - The trust boundary that the vulnerability breaks.
+   - A minimal raw RFC 5322 message or configuration that shows the problem.
+   - Your `PROVIDER` value, your `REQUIRE_SIGNED_TO` value and your inbox provider.
 
-## Threat Model & Security Controls
+## Threat model
 
-`unsrs` is a stateless email relay. Its core security invariant is that only the owner's private `INBOX` can send mail through relay addresses (`name@their.domain.r.yourdomain`) as `ADDRESS`. To enforce this without a database, every outbound message must carry a fresh (≤ 10-minute-old) DKIM signature from the exact `INBOX` domain that binds the recipient (or passes Cloudflare's SPF check when `STRICT_RECIPIENT=false`).
+unsrs is a stateless email relay. It has no database. It cannot track earlier submissions or guarantee exactly-once delivery.
 
-### Outbound Authentication
+The primary security rule is:
 
-1. **Direct DKIM verification:** Outbound mail must carry a cryptographically valid `rsa-sha256` (≥ 1024-bit RSA) or `ed25519-sha256` DKIM signature whose `d=` matches the `INBOX` domain exactly, verified inside the Worker via DNS-over-HTTPS and WebCrypto. Signatures with `l=` (body-length), expired `x=`, revoked keys (`p=`), testing-mode keys (`t=y`), duplicate tags, or missing `From`/`Date` are rejected.
-2. **Strict sender & duplicate-header checks:** Exactly one syntactically valid `From` header matching `INBOX` (comments stripped before extraction; group syntax and multi-mailbox lists rejected). Duplicate `To`, `Cc`, `Date`, `Subject`, and every header copied onto outbound mail (`In-Reply-To`, `References`, and top-level MIME headers) are rejected so unsigned headers cannot be prepended above DKIM-signed ones.
-3. **10-minute freshness window:** Signed `Date` must be within 10 minutes in the past (and 5 minutes in the future). Expired messages return `message too old` only *after* `From` and DKIM pass (no unauthenticated date oracle).
-4. **Recipient binding:**
-   - **Signed-recipient route:** Every present `To`/`Cc` header must be covered by the passing DKIM signature and list the envelope relay address.
-   - **SPF fallback (Bcc & providers that don't sign `To`/`Cc`):** Disabled when `STRICT_RECIPIENT=true`. When enabled, requires Cloudflare's `spf=pass` for `INBOX` and `envelope.from === INBOX`, and rejects any signed `To`/`Cc` containing an external or unparseable address (such as quoted local parts `"a b"@example.com`). On REST providers (`resend`/`scaleway`), SPF-authorized deliveries send only to the envelope recipient.
+- Only your private `INBOX` can send email as `ADDRESS` through a relay address.
 
-### Residual Risks & Assumptions
+A relay address has this format: `name@their.domain.r.yourdomain`.
 
-- **Inbox provider DKIM enforcement:** `unsrs` assumes your inbox provider only DKIM-signs `From: INBOX` for the authenticated mailbox owner (true for Gmail, Outlook/Microsoft 365, Fastmail, iCloud, and Proton; **not** true for permissive multi-user relays that sign any arbitrary `From` header).
-- **Outlook / Microsoft 365 & shared SPF infrastructure:** Microsoft 365 does not DKIM-sign `To` or `Cc`, so all Outlook outbound mail uses the SPF fallback. On shared cloud mail infrastructure (or custom inbox domains with broad SPF includes), passing SPF with another tenant's `MAIL FROM` (e.g., via non-SRS forwarding rules or permissive relays) is a known structural risk: an attacker holding a direct email sent *outside* `unsrs` (or received via a direct non-relay `Bcc` on a message whose `To`/`Cc` lists only relay addresses) within the last 10 minutes who can pass SPF as `INBOX` could replay that unmodified message to another recipient. Set `STRICT_RECIPIENT=true` if your inbox provider signs `To`/`Cc` and you do not need Bcc — especially for custom-domain inboxes on Google Workspace or Microsoft 365.
-- **Cloudflare header block:** SPF fallback, inbound `[unverified]` tagging (triggered on `dmarc=fail`, missing trusted results, or `dmarc=none` without aligned `dkim=pass` or `spf=pass`), and `[spam]` score tagging read only the topmost `Authentication-Results` (`mx.cloudflare.net`) and `X-CF-SpamH-Score` headers inside Cloudflare's top-of-message block, failing closed if the topmost header is malformed or from another authserv-id so senders connecting without a `Received` line cannot forge lower headers. DKIM verification does **not** rely on these headers.
-- **Outbound scrubbing is best-effort:** `unsrs` strips sender/routing headers (`From`, `Return-Path`, `Received`, etc.), drops Message-IDs matching your exact `INBOX` domain from `In-Reply-To`/`References` (when emailing outside that domain), and scrubs `INBOX`, subdomain relay addresses, and inbound sender relay addresses (`r+local=domain@yourdomain`) from `Subject`, `text/plain`, `text/html` (including URL/entity encodings), `text/calendar`, and embedded `message/rfc822` parts. Binary and file attachments pass through untouched, and provider-generated Message-IDs on shared hosts (e.g. `@mail.gmail.com`) remain in `In-Reply-To`/`References` to preserve threading.
-- **Observability logs:** Cloudflare Workers Observability is enabled by default and retains structured delivery metadata (`from`, `to`, outcome) for 7 days. Disable Observability in **Workers & Pages → Settings → Observability** if you want zero metadata logging.
+unsrs does a set of checks on each message that it gets on a relay address. If one check fails, unsrs does not accept the message.
+
+### Check 1: sender
+
+- The message must have only one `From` header.
+- The address in the `From` header must be the same as `INBOX`.
+- unsrs removes comments before it reads the address.
+- unsrs does not accept a group or a list of more than one mailbox.
+
+### Check 2: duplicate headers
+
+- The message must have a maximum of one `To`, `Cc`, `Date` and `Subject` header.
+- This limit also applies to each header that unsrs copies to outbound email. These headers are `In-Reply-To`, `References` and the top-level MIME headers.
+- Thus, an attacker cannot put an unsigned header above a signed header.
+
+### Check 3: DKIM signature
+
+- The Worker examines the signature. It uses DNS over HTTPS and WebCrypto.
+- The signing domain (`d=`) must be the same as the `INBOX` domain.
+- The algorithm must be `rsa-sha256` or `ed25519-sha256`.
+- An RSA key must have a minimum of 1024 bits.
+- The signature must include the `From` header and the `Date` header.
+- unsrs does not accept a signature with one of these conditions:
+  - The signature has an `l=` tag.
+  - The `x=` time is in the past.
+  - The key record has an empty `p=` tag. This key is revoked.
+  - The key record has the `t=y` flag. This key is in test mode.
+  - The signature has the same tag two times.
+
+### Check 4: date
+
+- The signed `Date` must be a maximum of 10 minutes in the past.
+- The signed `Date` must be a maximum of 5 minutes in the future.
+- unsrs sends the error `message too old` only after checks 1 to 3 pass. Thus, an unauthenticated sender cannot use this error to examine the date check.
+
+### Check 5: SPF
+
+- Cloudflare must record `spf=pass` for the message.
+- The `smtp.mailfrom` value in this result must be the same as `INBOX`.
+- The envelope sender must be the same as `INBOX`.
+- This check applies to all messages. The relay depends on the provider to enforce mailbox ownership on its sending infrastructure.
+
+### Check 6: recipient
+
+unsrs accepts the recipient through one of two routes.
+
+**Signed-recipient route:**
+
+- One valid DKIM signature must include each `To` and `Cc` header in the message.
+- One of these headers must contain the relay address that got the message.
+
+**SPF-only route:**
+
+- Bcc copies use this route.
+- Email from providers that do not sign `To` and `Cc` uses this route.
+- On this route, check 5 is the only recipient check.
+- If a signature includes `To` or `Cc`, each address in it must be a relay address, `INBOX` or one of your addresses.
+- unsrs does not accept an external address or an address that it cannot read. An example is `"a b"@example.com`.
+- With `resend` or `scaleway`, unsrs sends the message only to the envelope recipient.
+- To stop this route, set `REQUIRE_SIGNED_TO=true`.
+
+## Conditions for safe operation
+
+### Inbox provider
+
+- Your inbox provider must sign `From: INBOX` only for the owner of that mailbox.
+- Your inbox provider must send with `MAIL FROM` equal to `INBOX`.
+- The sending server must be in the SPF record of the `INBOX` domain.
+- unsrs does not accept email from a provider that uses a different bounce address.
+
+Gmail has been used successfully with Cloudflare and Resend. Test the actual mailbox, including any aliases or custom-domain settings. A provider name alone does not establish compatibility.
+
+> **CAUTION:** Do not use an inbox provider that signs all `From` headers for all users. With this provider, other users can possibly send email as `ADDRESS`.
+
+## Known risks
+
+### Replay on shared SPF infrastructure
+
+When the provider omits recipient signatures, only the SPF fallback is available. This can affect Outlook and Microsoft 365.
+
+On a shared email platform, a different tenant can possibly pass SPF as `INBOX`. Forwarding rules without SRS and permissive relays can cause this problem. Custom inbox domains with large SPF includes have the same risk.
+
+This attacker can send one of your messages again, without changes, to a different recipient. These conditions are necessary:
+
+- The attacker has a copy of the message.
+- You sent the message less than 10 minutes before.
+
+The attacker gets a copy in these conditions:
+
+- You send email to the attacker directly, not through unsrs.
+- You add the attacker as a direct Bcc recipient, and `To` and `Cc` contain only relay addresses.
+
+> **CAUTION:** Set `REQUIRE_SIGNED_TO=true` if your inbox provider signs `To` and `Cc` and you do not use Bcc. This binds delivery to signed visible recipients. The date window limits freshness. Neither feature tracks prior deliveries. SMTP retries can repeat a submission.
+
+> **CAUTION:** Strict mode rejects mail from any configuration that omits the required recipient signatures, including some Microsoft 365 configurations.
+
+### Cloudflare authentication header
+
+- Check 5 and the inbound `[unverified]` tag use only one header.
+- This header is the first `Authentication-Results` header in the block that Cloudflare adds at the top of the message.
+- unsrs uses this header only if its identifier is `mx.cloudflare.net`.
+- If the header is not correct or comes from a different server, unsrs does not use the results.
+- Thus, a sender that connects without a `Received` line cannot make a false header lower in the message.
+- Check 3 does not use this header.
+
+unsrs adds `[unverified]` to the subject of an inbound message in these conditions:
+
+- DMARC fails.
+- The trusted results are not available.
+- DMARC has no result, and no DKIM or SPF pass is aligned with the sender domain.
+
+### Outbound scrubbing
+
+Address cleanup is best effort. A recipient entered directly in your mail app can get a copy outside the Worker. Direct Bcc recipients are generally invisible to it. After authentication and planning, the Worker schedules a warning for eligible copies with visible direct recipients, independently of provider success. Rejections before planning, including raw size checks, cannot trigger this warning. Notices can fail or repeat.
+
+With catch-all enabled, the inbox copy includes the original envelope destination in X-Unsrs-Original-To. This header is omitted when rebuilding an outgoing reply. Forwarded attachments or quoted text may still contain the original alias.
+
+- unsrs makes new outbound headers. It copies only `Subject`, `In-Reply-To`, `References` and the top-level MIME headers from the original message.
+- unsrs removes `INBOX`, relay addresses and sender relay addresses (`r+local=domain@yourdomain`).
+- unsrs removes these addresses from the subject and from text, HTML, calendar and embedded message parts.
+- In HTML, unsrs also removes URL-encoded and entity-encoded addresses.
+- Ordinary file attachments are outside the scrubber. Calendar parts and embedded messages can be edited. REST providers rebuild MIME and can change attachment presentation.
+- unsrs removes Message-IDs from your `INBOX` domain from `In-Reply-To` and `References`. If a recipient uses the same domain, unsrs keeps these Message-IDs.
+- unsrs keeps Message-IDs from shared hosts, for example `@mail.gmail.com`. These IDs help with threading, which depends on the mail client.
+
+### Logs
+
+The deployed Worker enables Observability. Its application logs contain a per-invocation `requestId`, route, provider, reported byte count when supplied, outcome, and a diagnostic label or SMTP reason as applicable. Successful calls can include an opaque `providerMessageId` returned by the sending service. Provider acceptance does not prove delivery. If a notice fails, the Worker logs the failure under the same request ID.
+
+- Application logs omit envelope addresses, subject, body, original Message-ID, provider response text and raw exception messages. Treat provider IDs as private operational metadata. The platform may collect its own invocation data.
+- To disable Worker logging, turn off **Workers & Pages → Settings → Observability** and update the deployment configuration so a redeploy preserves that choice.
+- [Cloudflare Email Activity](https://developers.cloudflare.com/email-service/observability/logs/) is separate. New sending domains can have **Email preview** on by default, retaining raw messages and attachments for about seven days. Check the sending domain's settings and turn preview off if unwanted. Rebuilt mail sent to your verified inbox can pass through this service even when another provider handles replies.
+- Review your mailbox and REST provider activity, tracking and retention settings separately. Stateless operation means unsrs maintains no application database. Mail passes through external services that can store it.

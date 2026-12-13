@@ -1,5 +1,5 @@
-// Parses Cloudflare Email Routing's top-of-message headers (Authentication-Results,
-// X-CF-SpamH-Score) used for SPF fallback, DMARC tagging, and spam scoring.
+// Parses Cloudflare Email Routing's top-of-message Authentication-Results header,
+// used for the outbound SPF check and inbound DMARC tagging.
 
 import { type Header, splitUnquoted, stripComments, unquoteString } from "./message.ts";
 
@@ -114,17 +114,4 @@ export function trustedResults(headers: Header[]): AuthResult[] | null {
   if (!top) return null;
   const parsed = parseAuthenticationResults(top.value);
   return parsed?.authservId === CLOUDFLARE_AUTHSERV_ID ? parsed.results : null;
-}
-
-/**
- * Cloudflare's spam score from the topmost X-CF-SpamH-Score header in
- * Cloudflare's block, or null if absent or non-numeric.
- */
-export function trustedSpamScore(headers: Header[]): number | null {
-  const block = cloudflareBlock(headers);
-  if (!block) return null;
-  const raw = block.find((h) => h.key === "x-cf-spamh-score")?.value.trim();
-  if (!raw) return null;
-  const score = Number(raw);
-  return Number.isFinite(score) ? score : null;
 }

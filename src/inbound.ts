@@ -14,8 +14,9 @@ import {
   sameAddress,
   toRelayAddress,
   toSenderRelayAddress,
+  UNREPLYABLE_LOCAL,
 } from "./address.ts";
-import { trustedResults, trustedSpamScore } from "./cloudflare.ts";
+import { trustedResults } from "./cloudflare.ts";
 import type { Config } from "./config.ts";
 import {
   concat,
@@ -31,7 +32,6 @@ import {
 import { MIME_HEADERS } from "./mime.ts";
 
 const RELAY_HEADER = "X-Unsrs";
-export const UNREPLYABLE_LOCAL = "unreplyable";
 
 const MAX_REFERENCES_LENGTH = 1900;
 const COPIED_HEADERS = [
@@ -45,7 +45,12 @@ const COPIED_HEADERS = [
 
 type Inbound = { drop: string } | { from: string; message: Uint8Array };
 
-export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Config): Inbound {
+export function prepareInbound(
+  raw: Uint8Array,
+  envelopeFrom: string,
+  config: Config,
+  envelopeTo = config.address,
+): Inbound {
   const { headers, body } = parseEntity(raw);
   const alreadyRelayed = getAll(headers, RELAY_HEADER.toLowerCase()).some(
     (h) => h.value.trim().toLowerCase() === config.relay.domain,
@@ -73,7 +78,7 @@ export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Co
   const to = toRelayList(parseAddressList(getLast(headers, "to")).mailboxes, config, true);
   const cc = toRelayList(parseAddressList(getLast(headers, "cc")).mailboxes, config, true);
 
-  const tag = subjectTag(headers, senderAddress, config);
+  const tag = subjectTag(headers, senderAddress);
   const subjectHeader = getLastHeader(headers, "subject");
   const subjectLine = !tag && subjectHeader ? subjectHeader.raw : header("Subject", tag + (subjectHeader?.value ?? ""));
   const dateLine = getLastHeader(headers, "date")?.raw ?? header("Date", rfc2822Date());
@@ -98,6 +103,9 @@ export function prepareInbound(raw: Uint8Array, envelopeFrom: string, config: Co
     ...references(headers),
     ...listUnsubscribe(headers),
     ...copied,
+    ...(config.catchAll && isValidAddress(envelopeTo) && domainOf(envelopeTo) === config.relay.domain
+      ? [header("X-Unsrs-Original-To", envelopeTo)]
+      : []),
     header(RELAY_HEADER, config.relay.domain),
   ];
   return { from: fromAddress, message: concat([utf8Encoder.encode(`${lines.join("\r\n")}\r\n\r\n`), body]) };
@@ -121,9 +129,7 @@ function toRelayList(mailboxes: Mailbox[], config: Config, keepOwn: boolean): Ma
   });
 }
 
-function subjectTag(headers: Header[], senderAddress: string, config: Config): string {
-  const score = trustedSpamScore(headers);
-  if (config.spamThreshold !== null && score !== null && score >= config.spamThreshold) return "[spam] ";
+function subjectTag(headers: Header[], senderAddress: string): string {
   const results = trustedResults(headers);
   if (!results) return "[unverified] ";
   const dmarc = results.find((r) => r.method === "dmarc");

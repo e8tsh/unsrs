@@ -50,7 +50,7 @@ describe("outbound rewriting and scrubbing", () => {
 
     const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", scrubCfg);
     assert.ok(out);
-    const outEntity = parseEntity(out.message);
+    const outEntity = parseEntity(out.buildMessage());
     assert.equal(
       decodeWords(getLast(outEntity.headers, "subject") ?? ""),
       "Café — write me$1@owner.dev or foo@.r.owner.dev",
@@ -92,7 +92,7 @@ describe("outbound rewriting and scrubbing", () => {
 
     const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", scrubCfg);
     assert.ok(out);
-    const outStr = dec(out.message);
+    const outStr = dec(out.buildMessage());
     assert.doesNotMatch(outStr, /you@gmail\.com/i);
     assert.doesNotMatch(outStr, /you%40gmail\.com|you&#64;gmail\.com/i);
   });
@@ -112,7 +112,7 @@ describe("outbound rewriting and scrubbing", () => {
     );
     const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", config);
     assert.ok(out);
-    const hdrs = parseEntity(out.message).headers;
+    const hdrs = parseEntity(out.buildMessage()).headers;
     assert.equal(getLast(hdrs, "content-disposition"), 'attachment; filename="report.pdf"');
     assert.equal(getLast(hdrs, "content-id"), "<pdf-1@mail.test>");
     assert.equal(getLast(hdrs, "content-language"), "en-US");
@@ -143,11 +143,11 @@ describe("outbound rewriting and scrubbing", () => {
 
     const start = performance.now();
     const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", config);
-    const elapsedMs = performance.now() - start;
-
     assert.ok(out);
+    const message = out.buildMessage();
+    const elapsedMs = performance.now() - start;
     assert.ok(elapsedMs < 2000, `expected < 2000ms, took ${elapsedMs.toFixed(1)}ms`);
-    const decoded = dec(decodeBase64Lenient(parseEntity(out.message).body));
+    const decoded = dec(decodeBase64Lenient(parseEntity(message).body));
     assert.match(decoded, /reply to alice@a\.com<\/p>/);
     assert.doesNotMatch(decoded, /alice@a\.com\.r\.owner\.dev/);
   });
@@ -164,7 +164,7 @@ describe("outbound rewriting and scrubbing", () => {
 
     const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", config);
     assert.ok(out);
-    const decoded = dec(decodeBase64Lenient(parseEntity(out.message).body));
+    const decoded = dec(decodeBase64Lenient(parseEntity(out.buildMessage()).body));
     assert.equal(
       decoded,
       '<p>From: Alice &lt;<a href="mailto:alice@a.com">alice@a.com</a>&gt;</p>' +
@@ -187,7 +187,7 @@ describe("outbound rewriting and scrubbing", () => {
 
     const out = prepareOutbound(parseEntity(raw), "alice@a.com.r.owner.dev", config);
     assert.ok(out);
-    const hdrs = parseEntity(out.message).headers;
+    const hdrs = parseEntity(out.buildMessage()).headers;
     assert.equal(getLast(hdrs, "in-reply-to"), undefined);
     assert.equal(getLast(hdrs, "references"), "<alice-0@a.com> <gmail-2@mail.gmail.com>");
 
@@ -208,6 +208,6 @@ describe("outbound rewriting and scrubbing", () => {
       config,
     );
     assert.ok(sameDomain);
-    assert.equal(getLast(parseEntity(sameDomain.message).headers, "in-reply-to"), "<peer-1@mail.test>");
+    assert.equal(getLast(parseEntity(sameDomain.buildMessage()).headers, "in-reply-to"), "<peer-1@mail.test>");
   });
 });

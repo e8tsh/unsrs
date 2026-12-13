@@ -42,17 +42,29 @@ export interface Outbound {
   first: boolean;
   /** Deduplicated addresses your client mailed directly, bypassing the relay. */
   exposed: string[];
-  message: Uint8Array;
+  buildMessage(): Uint8Array;
 }
 
 export function prepareOutbound(entity: Entity, envelopeTo: string, config: Config): Outbound | null {
   const recipient = fromRelayAddress(envelopeTo, config.relay);
   if (!recipient) return null;
 
+  const { to, cc, relayTargets, exposed } = extractRecipients(entity.headers, config);
+
+  return {
+    recipient,
+    to: to.decoded,
+    cc: cc.decoded,
+    bcc: !relayTargets.some((a) => sameAddress(a, envelopeTo)),
+    first: relayTargets.length > 0 && sameAddress(relayTargets[0], envelopeTo),
+    exposed,
+    buildMessage: () => buildMessage(entity, config, recipient, to.shown, cc.shown),
+  };
+}
+
+function buildMessage(entity: Entity, config: Config, recipient: string, to: Mailbox[], cc: Mailbox[]): Uint8Array {
   const scrub = scrubber(config);
   const { headers, body } = editBody(entity, scrub);
-  const { to, cc, relayTargets, exposed } = extractRecipients(headers, config);
-
   const subjectHeader = getLastHeader(headers, "subject");
   let subjectLine: string[] = [];
   if (subjectHeader) {
@@ -64,9 +76,7 @@ export function prepareOutbound(entity: Entity, envelopeTo: string, config: Conf
   }
 
   const inboxDomain = domainOf(config.inbox);
-  const recipientDomains = [recipient, ...to.shown.map((m) => m.address), ...cc.shown.map((m) => m.address)].map(
-    domainOf,
-  );
+  const recipientDomains = [recipient, ...to.map((m) => m.address), ...cc.map((m) => m.address)].map(domainOf);
   const stripInboxIds = !recipientDomains.includes(inboxDomain);
 
   const copied = OUTBOUND_COPIED_HEADERS.flatMap((name) => {
@@ -80,23 +90,15 @@ export function prepareOutbound(entity: Entity, envelopeTo: string, config: Conf
 
   const lines = [
     header("From", config.name ? `${phrase(config.name)} <${config.address}>` : config.address),
-    header("To", to.shown.length ? formatList(to.shown) : "undisclosed-recipients:;"),
-    ...(cc.shown.length ? [header("Cc", formatList(cc.shown))] : []),
+    header("To", to.length ? formatList(to) : "undisclosed-recipients:;"),
+    ...(cc.length ? [header("Cc", formatList(cc))] : []),
     header("Date", rfc2822Date()),
     header("Message-ID", `<${crypto.randomUUID()}@${config.relay.domain}>`),
     ...subjectLine,
     ...copied,
   ];
 
-  return {
-    recipient,
-    to: to.decoded,
-    cc: cc.decoded,
-    bcc: !relayTargets.some((a) => sameAddress(a, envelopeTo)),
-    first: relayTargets.length > 0 && sameAddress(relayTargets[0], envelopeTo),
-    exposed,
-    message: concat([utf8Encoder.encode(`${lines.join("\r\n")}\r\n\r\n`), body]),
-  };
+  return concat([utf8Encoder.encode(`${lines.join("\r\n")}\r\n\r\n`), body]);
 }
 
 interface ExtractedGroup {

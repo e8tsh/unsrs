@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { cloudflareBlock, parseAuthenticationResults, trustedResults, trustedSpamScore } from "../src/cloudflare.ts";
+import { cloudflareBlock, parseAuthenticationResults, trustedResults } from "../src/cloudflare.ts";
 import { parseEntity } from "../src/message.ts";
 import { enc } from "./helpers.ts";
 
@@ -48,21 +48,5 @@ describe("Cloudflare header trust & RFC 8601 parsing", () => {
       ),
     );
     assert.equal(trustedResults(msg.headers), null);
-  });
-
-  test("uses only the topmost X-CF-SpamH-Score when no second Received line is present", () => {
-    const msg = parseEntity(
-      enc(
-        [
-          "Received: from direct-sender.test by cloudflare-email.net",
-          "X-CF-SpamH-Score: 9.0",
-          "X-CF-SpamH-Score: 0",
-          "From: spammer@evil.test",
-          "",
-          "Hi",
-        ].join("\n"),
-      ),
-    );
-    assert.equal(trustedSpamScore(msg.headers), 9);
   });
 });

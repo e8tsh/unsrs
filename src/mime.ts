@@ -1,6 +1,7 @@
 // Rewrites text, calendar, and embedded RFC 822 parts of a message while leaving
 // structure and binary attachments untouched. Changed leaf parts become UTF-8 base64.
 
+import { editCalendar } from "./calendar.ts";
 import {
   concat,
   decodeBase64Lenient,
@@ -35,6 +36,7 @@ const TEXT_KINDS = new Map<string, TextKind>([
   ["text/plain", "plain"],
   ["text/html", "html"],
   ["text/calendar", "calendar"],
+  ["application/ics", "calendar"],
 ]);
 
 /**
@@ -74,7 +76,7 @@ function editParsed(
 
   const encoding = (getLast(headers, "content-transfer-encoding") ?? "7bit").trim().toLowerCase();
   const text = decodeText(body, encoding, type.params.charset);
-  const edited = edit(text, kind);
+  const edited = kind === "calendar" ? editCalendar(text, (line) => edit(line, kind)) : edit(text, kind);
   if (edited === text) return null;
 
   return {

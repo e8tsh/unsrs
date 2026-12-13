@@ -1,7 +1,7 @@
 // Direct RFC 6376 / RFC 8463 DKIM verification using WebCrypto and DNS-over-HTTPS.
 
 import { isValidDnsName } from "./address.ts";
-import { errorMessage, TransientError } from "./errors.ts";
+import { TransientError } from "./errors.ts";
 import { bytesFromByteString, decodeBase64Strict, type Entity, type Header } from "./message.ts";
 
 export type TxtResolver = (name: string) => Promise<string[]>;
@@ -383,7 +383,7 @@ function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 /** Resolves TXT records via Cloudflare DoH with one uncached retry on transient errors. */
 export async function dohResolveTxt(name: string, retryDelayMs = DOH_RETRY_DELAY_MS): Promise<string[]> {
   const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=TXT`;
-  let lastError: unknown;
+  let failure = "dns_unavailable";
 
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0 && retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
@@ -396,25 +396,25 @@ export async function dohResolveTxt(name: string, retryDelayMs = DOH_RETRY_DELAY
         ...(attempt > 0 ? { cf: { cacheTtl: 0 } } : {}),
       });
       if (response.status === 408 || response.status === 429 || response.status >= 500) {
-        lastError = new Error(`DoH returned ${response.status}`);
+        failure = `dns_http_${response.status}`;
         continue;
       }
       if (!response.ok) return [];
       const json = (await response.json()) as { Status?: number; Answer?: Array<{ type?: number; data?: string }> };
       if (json.Status === 2) {
-        lastError = new Error("DoH SERVFAIL");
+        failure = "dns_servfail";
         continue;
       }
       if (json.Status !== 0 || !Array.isArray(json.Answer)) return [];
       return json.Answer.filter(
         (a): a is { type: 16; data: string } => a.type === 16 && typeof a.data === "string",
       ).map((a) => parseTxtData(a.data));
-    } catch (error) {
-      lastError = error;
+    } catch {
+      failure = "dns_unavailable";
     }
   }
 
-  throw new TransientError(lastError ? errorMessage(lastError) : "DKIM DNS lookup failed");
+  throw new TransientError(failure);
 }
 
 /**

@@ -30,7 +30,7 @@ interface Envelope {
 export interface VerifyOptions {
   resolveTxt?: TxtResolver;
   now?: Date;
-  strictRecipient?: boolean;
+  requireSignedTo?: boolean;
 }
 
 type Verdict = { ok: true; via: "signed-recipient" | "spf" } | { ok: false; reason: string; smtpReject?: string };
@@ -78,6 +78,17 @@ export async function verifyOwner(
     return { ok: false, reason: "message date outside allowed window" };
   }
 
+  // Every route also requires SPF for INBOX: a direct recipient holding a signed
+  // copy cannot resubmit it from their own server, even to signed relay recipients.
+  const results = trustedResults(headers);
+  const spfPass =
+    results?.some(
+      (r) => r.method === "spf" && r.result === "pass" && sameAddress(r.props["smtp.mailfrom"] ?? "", inbox),
+    ) ?? false;
+  if (!spfPass || !sameAddress(envelope.from, inbox)) {
+    return { ok: false, reason: "spf did not pass for the inbox" };
+  }
+
   const toHeader = getAll(headers, "to")[0]?.value;
   const ccHeader = getAll(headers, "cc")[0]?.value;
   const toParsed = parseAddressList(toHeader);
@@ -99,8 +110,8 @@ export async function verifyOwner(
     }
   }
 
-  // Route 2: SPF fallback for Bcc copies and providers (like Outlook) that don't sign To/Cc.
-  if (options.strictRecipient) {
+  // Route 2: Bcc copies and providers (like Outlook) that don't sign To/Cc rely on SPF alone.
+  if (options.requireSignedTo) {
     return { ok: false, reason: "recipient not covered by the signature" };
   }
 
@@ -120,14 +131,5 @@ export async function verifyOwner(
     }
   }
 
-  const results = trustedResults(headers);
-  const spfPass =
-    results?.some(
-      (r) => r.method === "spf" && r.result === "pass" && sameAddress(r.props["smtp.mailfrom"] ?? "", inbox),
-    ) ?? false;
-  if (spfPass && sameAddress(envelope.from, inbox)) {
-    return { ok: true, via: "spf" };
-  }
-
-  return { ok: false, reason: "recipient not covered by the signature" };
+  return { ok: true, via: "spf" };
 }

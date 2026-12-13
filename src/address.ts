@@ -12,6 +12,10 @@ export interface Mailbox {
 
 export const ATEXT = "A-Za-z0-9!#$%&'*+/=?^_`{|}~\\-";
 
+// RFC 5321 path limit minus the enclosing angle brackets. Accepted addresses are ASCII.
+export const MAX_ADDRESS_LENGTH = 254;
+export const UNREPLYABLE_LOCAL = "unreplyable";
+
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const SAFE_ATOM_PHRASE = new RegExp(`^[${ATEXT} ]+$`);
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -193,7 +197,7 @@ const SAFE_SENDER_LOCAL = /^[a-z0-9._+-]+$/i;
 /** Whether an address has a valid dot-atom local part and valid multi-label DNS domain. */
 export function isValidAddress(address: string): boolean {
   const at = address.lastIndexOf("@");
-  if (at <= 0 || address.indexOf("@") !== at) return false;
+  if (address.length > MAX_ADDRESS_LENGTH || at <= 0 || address.indexOf("@") !== at) return false;
   const local = address.slice(0, at);
   const domain = address.slice(at + 1).toLowerCase();
   return local.length <= 64 && dotAtom.test(local) && isValidDomain(domain);
@@ -217,7 +221,9 @@ export function isRelayAddress(address: string, relay: Relay): boolean {
 
 function canRelay(address: string, relay: Relay): boolean {
   return (
-    isValidAddress(address) && !isOwnAddress(address, relay) && domainOf(address).length + relay.suffix.length <= 253
+    isValidAddress(address) &&
+    !isOwnAddress(address, relay) &&
+    address.length + relay.suffix.length <= MAX_ADDRESS_LENGTH
   );
 }
 
@@ -242,6 +248,7 @@ export function toSenderRelayAddress(address: string, relay: Relay): string | nu
 }
 
 export function fromRelayAddress(relayAddress: string, relay: Relay): string | null {
+  if (!isValidAddress(relayAddress)) return null;
   if (domainOf(relayAddress).endsWith(relay.suffix)) {
     const at = relayAddress.lastIndexOf("@");
     const domain = relayAddress.slice(at + 1, relayAddress.length - relay.suffix.length).toLowerCase();

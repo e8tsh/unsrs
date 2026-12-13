@@ -1,4 +1,13 @@
-import { domainOf, isOwnAddress, isRelayAddress, isValidAddress, isValidDnsName, type Relay } from "./address.ts";
+import {
+  domainOf,
+  isOwnAddress,
+  isRelayAddress,
+  isValidAddress,
+  isValidDnsName,
+  MAX_ADDRESS_LENGTH,
+  type Relay,
+  UNREPLYABLE_LOCAL,
+} from "./address.ts";
 
 export interface Env {
   EMAIL: SendEmail;
@@ -8,14 +17,11 @@ export interface Env {
   NAME?: string;
   RELAY_SUBDOMAIN?: string;
   CATCH_ALL?: string;
-  SPAM_THRESHOLD?: string;
-  ALLOWED_RECIPIENTS?: string;
-  STRICT_RECIPIENT?: string;
+  REQUIRE_SIGNED_TO?: string;
 
   PROVIDER?: string;
   PROVIDER_KEY?: string;
   SCALEWAY_PROJECT_ID?: string;
-  SCALEWAY_REGION?: string;
 }
 
 const DOTENV_KEY_MAP: Record<Exclude<keyof Env, "EMAIL" | "PROVIDER_KEY"> | "WORKER_NAME", true> = {
@@ -25,12 +31,9 @@ const DOTENV_KEY_MAP: Record<Exclude<keyof Env, "EMAIL" | "PROVIDER_KEY"> | "WOR
   NAME: true,
   RELAY_SUBDOMAIN: true,
   CATCH_ALL: true,
-  SPAM_THRESHOLD: true,
-  ALLOWED_RECIPIENTS: true,
-  STRICT_RECIPIENT: true,
+  REQUIRE_SIGNED_TO: true,
   PROVIDER: true,
   SCALEWAY_PROJECT_ID: true,
-  SCALEWAY_REGION: true,
 };
 const KNOWN_DOTENV_KEYS = new Set<string>(Object.keys(DOTENV_KEY_MAP));
 
@@ -43,7 +46,8 @@ export function resolveDeployEnv(
   shellEnv: Record<string, string | undefined>,
   onWarning?: (message: string) => void,
 ): Record<string, string | undefined> {
-  if (fileEnv === null) return shellEnv;
+  const { PROVIDER_KEY: _ignored, ...values } = fileEnv ?? shellEnv;
+  if (fileEnv === null) return values;
   for (const key of Object.keys(fileEnv)) {
     if (key === "PROVIDER_KEY") {
       onWarning?.(
@@ -53,11 +57,11 @@ export function resolveDeployEnv(
       onWarning?.(`unsrs: ignoring unknown env key "${key}" in .env`);
     }
   }
-  return fileEnv;
+  return values;
 }
 
-// DNS max domain length (253) minus the shortest valid external domain (e.g. "a.co" = 4 chars).
-const MAX_RELAY_SUFFIX_LENGTH = 253 - 4;
+// Leave room for a minimal external mailbox.
+const MAX_RELAY_SUFFIX_LENGTH = MAX_ADDRESS_LENGTH - "x@a.co".length;
 
 type Provider = "cloudflare" | "resend" | "scaleway";
 
@@ -68,13 +72,10 @@ export interface Config {
   /** Relay suffix format: `.${subdomain}.${domain}` (e.g. `.r.yourdomain.tld`). */
   relay: Relay;
   catchAll: boolean;
-  spamThreshold: number | null;
-  allowedRecipients: string[];
-  strictRecipient: boolean;
+  requireSignedTo: boolean;
   provider: Provider;
   providerKey: string;
   scalewayProjectId: string;
-  scalewayRegion: string;
 }
 
 export function parseBool(name: string, raw: string | undefined, fallback: boolean): boolean {
@@ -88,8 +89,11 @@ export function parseBool(name: string, raw: string | undefined, fallback: boole
 export function loadConfig(env: Partial<Env>): Config {
   const address = (env.ADDRESS ?? "").trim().toLowerCase();
   if (!address) throw new Error("ADDRESS is not set");
-  if (!isValidAddress(address)) throw new Error(`invalid ADDRESS "${env.ADDRESS}"`);
+  if (!isValidAddress(address)) throw new Error("invalid ADDRESS");
   const domain = domainOf(address);
+  const reserved = `${UNREPLYABLE_LOCAL}@${domain}`;
+  if (address === reserved) throw new Error("invalid ADDRESS (unreplyable is reserved)");
+  if (!isValidAddress(reserved)) throw new Error("ADDRESS domain is too long for the reserved reply address");
 
   const subdomain = (env.RELAY_SUBDOMAIN?.trim() || "r").toLowerCase();
   if (!isValidDnsName(subdomain)) {
@@ -100,12 +104,12 @@ export function loadConfig(env: Partial<Env>): Config {
     throw new Error("RELAY_SUBDOMAIN + domain is too long for relay addresses");
   }
   const relay = { domain, subdomain, suffix };
-  if (isRelayAddress(address, relay)) throw new Error(`invalid ADDRESS "${env.ADDRESS}"`);
+  if (isRelayAddress(address, relay)) throw new Error("invalid ADDRESS");
 
   const inbox = (env.INBOX ?? "").trim().toLowerCase();
   if (!inbox) throw new Error("INBOX is not set");
   if (!isValidAddress(inbox) || isOwnAddress(inbox, relay)) {
-    throw new Error(`invalid INBOX "${env.INBOX}"`);
+    throw new Error("invalid INBOX (use an external mailbox)");
   }
 
   const provider = (env.PROVIDER?.trim() || "cloudflare").toLowerCase();
@@ -116,33 +120,7 @@ export function loadConfig(env: Partial<Env>): Config {
   const providerKey = env.PROVIDER_KEY?.trim() ?? "";
 
   const scalewayProjectId = env.SCALEWAY_PROJECT_ID?.trim() ?? "";
-  const scalewayRegion = (env.SCALEWAY_REGION?.trim() || "fr-par").toLowerCase();
-  if (provider === "scaleway") {
-    if (!scalewayProjectId) throw new Error("SCALEWAY_PROJECT_ID is not set");
-    if (!/^[a-z]{2}-[a-z]+$/.test(scalewayRegion)) {
-      throw new Error(`invalid SCALEWAY_REGION "${env.SCALEWAY_REGION}"`);
-    }
-  }
-
-  const rawThreshold = env.SPAM_THRESHOLD?.trim() ?? "";
-  let spamThreshold: number | null = null;
-  if (rawThreshold !== "") {
-    const parsed = Number(rawThreshold);
-    if (!Number.isFinite(parsed)) throw new Error(`invalid SPAM_THRESHOLD "${env.SPAM_THRESHOLD}"`);
-    spamThreshold = parsed;
-  }
-
-  const allowedRecipients = [
-    ...new Set(
-      (env.ALLOWED_RECIPIENTS ?? "")
-        .split(",")
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean),
-    ),
-  ];
-  for (const recipient of allowedRecipients) {
-    if (!isValidAddress(recipient)) throw new Error(`invalid ALLOWED_RECIPIENTS entry "${recipient}"`);
-  }
+  if (provider === "scaleway" && !scalewayProjectId) throw new Error("SCALEWAY_PROJECT_ID is not set");
 
   return {
     address,
@@ -150,14 +128,24 @@ export function loadConfig(env: Partial<Env>): Config {
     name: env.NAME?.trim() ?? "",
     relay,
     catchAll: parseBool("CATCH_ALL", env.CATCH_ALL, false),
-    spamThreshold,
-    allowedRecipients,
-    strictRecipient: parseBool("STRICT_RECIPIENT", env.STRICT_RECIPIENT, false),
+    requireSignedTo: parseBool("REQUIRE_SIGNED_TO", env.REQUIRE_SIGNED_TO, false),
     provider,
     providerKey,
     scalewayProjectId,
-    scalewayRegion,
   };
+}
+
+// Only a deployment without build-time mail settings can use runtime prompts.
+export function loadBuildConfig(env: Record<string, string | undefined>, hasEnvFile: boolean): Config | null {
+  const hasSettings = Object.keys(DOTENV_KEY_MAP).some(
+    (key) => key !== "NAME" && key !== "WORKER_NAME" && env[key] !== undefined,
+  );
+  if (!hasEnvFile && !hasSettings) return null;
+  const config = loadConfig(env);
+  if (config.scalewayProjectId && config.provider !== "scaleway") {
+    throw new Error("SCALEWAY_PROJECT_ID requires PROVIDER=scaleway");
+  }
+  return config;
 }
 
 /** Validates deploy-only settings (`WORKER_NAME`) that are not runtime string bindings. */
@@ -174,11 +162,8 @@ export function loadDeployOptions(env: Record<string, string | undefined>): {
 /**
  * Least-privilege destination list for Cloudflare's `send_email` binding:
  * - REST providers only use EMAIL for inbound delivery and notices to INBOX.
- * - Cloudflare provider with ALLOWED_RECIPIENTS always includes INBOX too.
  * - Empty array means unrestricted destinations.
  */
 export function sendEmailDestinations(config: Config): string[] {
-  if (config.provider !== "cloudflare") return [config.inbox];
-  if (config.allowedRecipients.length > 0) return [...new Set([...config.allowedRecipients, config.inbox])];
-  return [];
+  return config.provider === "cloudflare" ? [] : [config.inbox];
 }
