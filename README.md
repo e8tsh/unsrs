@@ -36,8 +36,12 @@ Check the sending terms for your traffic, including Cloudflare's handling of reb
 
 1. Enable Email Routing on your domain. If it already has a mail provider, [plan the MX migration](https://developers.cloudflare.com/email-service/get-started/route-emails/) and save your existing DNS and routing settings for rollback.
 2. Verify your private `INBOX` as a destination address. Use a mailbox outside the public domain and its subdomains.
-3. Under **Email Routing → Your domain → Settings → Subdomains**, add `*` for nested relay addresses. Gmail replies have worked this way with Cloudflare and Resend. Cloudflare [documents catch-alls only at the apex](https://developers.cloudflare.com/email-service/configuration/subdomains/), so verify nested addresses on your own zone before switching important mail over.
+3. Under **Email Routing → Your domain → Settings → Subdomains**, add `*` for nested relay addresses. Gmail replies have worked this way with Cloudflare and Resend.
 4. Configure and verify the sending domain with your outbound provider. Check the provider's SPF, DKIM and DMARC requirements.
+
+**Keep the relay subdomain free.** A wildcard A record at `*.yourdomain.com` can coexist with the wildcard MX records at that same name. To keep using those MX records for replies, leave `r.yourdomain.com` and everything below it free of DNS records. If you changed `RELAY_SUBDOMAIN`, use that name in place of `r`.
+
+For example, an A record at `*.r.yourdomain.com` would [take precedence over the parent wildcard](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/#specific-dns-records-take-precedence-over-wildcard-records). A record at `com.r.yourdomain.com` could break replies to `.com` addresses such as `alice@example.com.r.yourdomain.com`.
 
 ### 2. Deploy the Worker
 
